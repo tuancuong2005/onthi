@@ -9,6 +9,7 @@ interface HealthResponse {
 export default function App() {
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [studentsCount, setStudentsCount] = useState<number>(0);
+  const [errorMessage, setErrorMessage] = useState<string>('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -21,10 +22,14 @@ export default function App() {
           setStudentsCount(data.students_count ?? 0);
           setStatus('ready');
         } else {
+          setErrorMessage(
+            data.error ?? 'Chưa kết nối được máy chủ dữ liệu. Vui lòng kiểm tra lại cấu hình D1.'
+          );
           setStatus('error');
         }
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
+          setErrorMessage('Không thể kết nối tới máy chủ. Vui lòng thử tải lại trang.');
           setStatus('error');
         }
       }
@@ -60,7 +65,7 @@ export default function App() {
 
           {status === 'error' && (
             <div className="rounded-xl bg-[#FEE2E2] border border-[#FCA5A5] px-4 py-3 text-sm font-medium text-[#DC2626]">
-              Chưa kết nối được máy chủ dữ liệu. Vui lòng kiểm tra lại cấu hình D1.
+              {errorMessage}
             </div>
           )}
         </div>

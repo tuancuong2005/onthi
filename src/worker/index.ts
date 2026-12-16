@@ -1,7 +1,38 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './types';
+import { ensureD1Schema } from './db/ensureSchema';
 
 const app = new Hono<AppEnv>();
+
+// Đảm bảo D1 luôn được khởi tạo bảng tự động trước khi xử lý API
+app.use('/api/*', async (c, next) => {
+  if (!c.env.DB) {
+    return c.json(
+      {
+        ok: false,
+        code: 'MISSING_DB_BINDING',
+        error: 'Chưa gắn kết nối cơ sở dữ liệu D1 (binding DB) trên Cloudflare.',
+      },
+      500
+    );
+  }
+
+  try {
+    await ensureD1Schema(c.env.DB);
+  } catch (err) {
+    console.error('D1 auto-init failed:', err);
+    return c.json(
+      {
+        ok: false,
+        code: 'DB_INIT_FAILED',
+        error: 'Không thể khởi tạo bảng dữ liệu D1.',
+      },
+      500
+    );
+  }
+
+  await next();
+});
 
 // Kiểm tra sức khỏe hệ thống & kết nối D1
 app.get('/api/health', async (c) => {
@@ -19,7 +50,8 @@ app.get('/api/health', async (c) => {
     return c.json(
       {
         ok: false,
-        error: 'Không thể kết nối cơ sở dữ liệu.',
+        code: 'DB_QUERY_FAILED',
+        error: 'Không thể truy vấn cơ sở dữ liệu.',
       },
       500
     );
