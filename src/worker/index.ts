@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './types';
 import { ensureD1Schema } from './db/ensureSchema';
+import authRoutes from './routes/auth';
+import adminRoutes from './routes/admin';
 
 const app = new Hono<AppEnv>();
 
@@ -57,6 +59,10 @@ app.get('/api/health', async (c) => {
     );
   }
 });
+
+// Mount nhóm route Xác thực & Quản trị Phụ huynh
+app.route('/api/auth', authRoutes);
+app.route('/api/admin', adminRoutes);
 
 // Trả về JSON 404 cho các đường dẫn API chưa tồn tại
 app.all('/api/*', (c) => {
