@@ -6,36 +6,7 @@ import HomePage from './pages/HomePage';
 import AdminPage from './pages/AdminPage';
 import StudentDashboard from './pages/StudentDashboard';
 import ExamRunnerPage from './pages/ExamRunnerPage';
-
-function PhasePlaceholder({
-  title,
-  description,
-}: {
-  title: string;
-  description: string;
-}) {
-  const { navigate } = useRouter();
-  return (
-    <div className="flex min-h-dvh items-center justify-center bg-[#F8FAFC] px-4">
-      <div className="w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 text-center shadow-sm">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EFF6FF] text-2xl">
-          🎉
-        </div>
-        <h1 className="mt-4 text-xl font-bold text-[#0F172A]">{title}</h1>
-        <p className="mt-2 text-sm text-[#475569]">{description}</p>
-        <div className="mt-5 flex justify-center gap-2">
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="h-11 rounded-xl bg-[#2563EB] px-5 text-sm font-semibold text-white hover:bg-[#1D4ED8]"
-          >
-            Về trang chọn người học
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
+import ResultPage from './pages/ResultPage';
 
 function AppRoutes() {
   const { location, navigate } = useRouter();
@@ -100,9 +71,10 @@ function AppRoutes() {
   const attemptId = matchNumericParam(pathname, '/ket-qua/');
   if (attemptId) {
     return (
-      <PhasePlaceholder
-        title={`Đã nộp bài thành công (#${attemptId})`}
-        description="Màn hình Kết quả, lời giải chi tiết, sửa điểm tự luận và nút Làm lại các câu sai sẽ được mở hoàn chỉnh ở Phase 6."
+      <ResultPage
+        attemptId={attemptId}
+        isParent={isParent}
+        onAuthChange={setIsParent}
       />
     );
   }
