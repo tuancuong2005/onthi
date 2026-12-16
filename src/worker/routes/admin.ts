@@ -1,7 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../types';
-import type { AdminExamDetail, AdminExamListItem, StudentRecord } from '../../shared/types';
+import type {
+  AdminAttemptSummary,
+  AdminExamDetail,
+  AdminExamListItem,
+  StudentRecord,
+} from '../../shared/types';
 import { requireParentAuth } from '../middleware/auth';
 import {
   dbQuestionRowToJson,
@@ -9,6 +14,13 @@ import {
   validateExamJsonInput,
   type DbQuestionRow,
 } from '../services/validator';
+import {
+  computeAttemptTotals,
+  deriveStatusFromPoints,
+  getEffectiveQuestionPoints,
+  regradePendingAiForAttempt,
+  safeParseAttemptAnswers,
+} from '../services/grader';
 
 const adminRoutes = new Hono<AppEnv>();
 
@@ -27,6 +39,28 @@ const studentPayloadSchema = z.object({
     .transform((v) => Number(v))
     .refine((v) => Number.isInteger(v) && v >= 1 && v <= 12, {
       message: 'Khối lớp phải là số nguyên từ 1 đến 12.',
+    }),
+});
+
+const overrideScoreSchema = z.object({
+  question_id: z
+    .union([z.number(), z.string()])
+    .transform((v) => Number(v))
+    .refine((v) => Number.isInteger(v) && v > 0, {
+      message: 'Mã câu hỏi cần sửa điểm không hợp lệ.',
+    }),
+  parent_score: z
+    .union([z.number(), z.string(), z.null()])
+    .transform((v) => (v === null ? null : Number(v)))
+    .refine((v) => v === null || (Number.isFinite(v) && v >= 0 && v <= 1), {
+      message: 'Điểm câu hỏi phải nằm trong khoảng từ 0 đến 1.',
+    }),
+  note: z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((v) => {
+      if (typeof v !== 'string') return undefined;
+      const trimmed = v.trim();
+      return trimmed.length > 0 ? trimmed : null;
     }),
 });
 
@@ -458,6 +492,235 @@ adminRoutes.delete('/exams/:id', async (c) => {
   ]);
 
   return c.json({ ok: true });
+});
+
+// =======================================
+// 3. QUẢN LÝ LỊCH SỬ & DUYỆT ĐIỂM TỰ LUẬN
+// =======================================
+
+adminRoutes.get('/attempts', async (c) => {
+  const studentIdParam = c.req.query('student_id');
+  const subjectParam = c.req.query('subject')?.trim();
+  const statusParam = c.req.query('status')?.trim();
+
+  const conditions: string[] = [];
+  const binds: unknown[] = [];
+
+  if (studentIdParam) {
+    const parsedStudentId = parsePositiveIntId(studentIdParam);
+    if (!parsedStudentId) {
+      return c.json({ ok: false, error: 'Mã học sinh cần lọc không hợp lệ.' }, 400);
+    }
+    conditions.push('a.student_id = ?');
+    binds.push(parsedStudentId);
+  }
+
+  if (subjectParam) {
+    conditions.push('e.subject = ?');
+    binds.push(subjectParam);
+  }
+
+  if (statusParam === 'graded' || statusParam === 'pending_ai') {
+    conditions.push('a.status = ?');
+    binds.push(statusParam);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const sql = `
+    SELECT
+      a.id,
+      a.exam_id,
+      a.student_id,
+      s.name AS student_name,
+      s.grade AS student_grade,
+      e.title AS exam_title,
+      e.subject,
+      a.score,
+      a.earned_points,
+      a.max_points,
+      a.duration_sec,
+      a.status,
+      a.created_at
+    FROM attempts a
+    INNER JOIN exams e ON e.id = a.exam_id
+    INNER JOIN students s ON s.id = a.student_id
+    ${whereClause}
+    ORDER BY a.created_at DESC, a.id DESC
+    LIMIT 200
+  `;
+
+  const stmt = c.env.DB.prepare(sql);
+  const { results } =
+    binds.length > 0
+      ? await stmt.bind(...binds).all<AdminAttemptSummary>()
+      : await stmt.all<AdminAttemptSummary>();
+
+  return c.json({
+    ok: true,
+    attempts: results ?? [],
+  });
+});
+
+adminRoutes.post('/attempts/:id/regrade-ai', async (c) => {
+  const attemptId = parsePositiveIntId(c.req.param('id'));
+  if (!attemptId) {
+    return c.json({ ok: false, error: 'Mã bài làm không hợp lệ.' }, 400);
+  }
+
+  const attemptRow = await c.env.DB.prepare(
+    `SELECT
+       a.id,
+       a.exam_id,
+       a.answers_json,
+       e.subject,
+       s.grade AS student_grade
+     FROM attempts a
+     INNER JOIN exams e ON e.id = a.exam_id
+     INNER JOIN students s ON s.id = a.student_id
+     WHERE a.id = ?`
+  )
+    .bind(attemptId)
+    .first<{
+      id: number;
+      exam_id: number;
+      answers_json: string;
+      subject: string;
+      student_grade: number;
+    }>();
+
+  if (!attemptRow) {
+    return c.json({ ok: false, error: 'Không tìm thấy bài làm cần chấm lại.' }, 404);
+  }
+
+  const { results: questionRows } = await c.env.DB.prepare(
+    `SELECT id, exam_id, order_index, type, content, image_url, payload_json, explain
+     FROM questions
+     WHERE exam_id = ?`
+  )
+    .bind(attemptRow.exam_id)
+    .all<DbQuestionRow>();
+
+  const questionById = new Map<number, DbQuestionRow>();
+  for (const row of questionRows ?? []) {
+    questionById.set(row.id, row);
+  }
+
+  const existingResults = safeParseAttemptAnswers(attemptRow.answers_json);
+  const regraded = await regradePendingAiForAttempt({
+    existingResults,
+    questionById,
+    studentGrade: attemptRow.student_grade,
+    subject: attemptRow.subject,
+    llmGateway: c.env.LLM_GATEWAY,
+  });
+
+  await c.env.DB.prepare(
+    `UPDATE attempts
+     SET status = ?, score = ?, earned_points = ?, max_points = ?, answers_json = ?
+     WHERE id = ?`
+  )
+    .bind(
+      regraded.status,
+      regraded.score,
+      regraded.earned_points,
+      regraded.max_points,
+      JSON.stringify(regraded.results),
+      attemptId
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    status: regraded.status,
+    score: regraded.score,
+    earned_points: regraded.earned_points,
+    max_points: regraded.max_points,
+    regraded_count: regraded.regradedCount,
+    results: regraded.results,
+  });
+});
+
+adminRoutes.patch('/attempts/:id/override', async (c) => {
+  const attemptId = parsePositiveIntId(c.req.param('id'));
+  if (!attemptId) {
+    return c.json({ ok: false, error: 'Mã bài làm không hợp lệ.' }, 400);
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu gửi lên không đúng định dạng.' }, 400);
+  }
+
+  const parsed = overrideScoreSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? 'Thông tin sửa điểm chưa hợp lệ.',
+      },
+      400
+    );
+  }
+
+  const attemptRow = await c.env.DB.prepare(
+    'SELECT id, answers_json FROM attempts WHERE id = ?'
+  )
+    .bind(attemptId)
+    .first<{ id: number; answers_json: string }>();
+
+  if (!attemptRow) {
+    return c.json({ ok: false, error: 'Không tìm thấy bài làm cần sửa điểm.' }, 404);
+  }
+
+  const results = safeParseAttemptAnswers(attemptRow.answers_json);
+  const target = results.find((item) => item.question_id === parsed.data.question_id);
+
+  if (!target) {
+    return c.json({ ok: false, error: 'Không tìm thấy câu hỏi này trong bài làm.' }, 404);
+  }
+
+  target.parent_score = parsed.data.parent_score;
+  if (parsed.data.note !== undefined) {
+    target.parent_note = parsed.data.note;
+  }
+
+  if (target.parent_score !== null) {
+    target.status = deriveStatusFromPoints(target.parent_score);
+  } else if (target.type === 'essay' && target.ai_score === null) {
+    const hasAnswer =
+      typeof target.student_answer === 'string' && target.student_answer.trim().length > 0;
+    target.status = hasAnswer ? 'pending_ai' : 'incorrect';
+  } else {
+    target.status = deriveStatusFromPoints(getEffectiveQuestionPoints(target));
+  }
+
+  const totals = computeAttemptTotals(results);
+
+  await c.env.DB.prepare(
+    `UPDATE attempts
+     SET status = ?, score = ?, earned_points = ?, max_points = ?, answers_json = ?
+     WHERE id = ?`
+  )
+    .bind(
+      totals.status,
+      totals.score,
+      totals.earned_points,
+      totals.max_points,
+      JSON.stringify(results),
+      attemptId
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    new_total_score: totals.score,
+    earned_points: totals.earned_points,
+    max_points: totals.max_points,
+    status: totals.status,
+    results,
+  });
 });
 
 export default adminRoutes;

@@ -1,10 +1,20 @@
 export type QuestionType = 'single' | 'multi' | 'tf' | 'essay';
 
+export type AttemptStatus = 'graded' | 'pending_ai';
+
+export type QuestionResultStatus = 'correct' | 'partial' | 'incorrect' | 'pending_ai';
+
 export interface StudentRecord {
   id: number;
   name: string;
   grade: number;
   created_at: string;
+}
+
+export interface PublicStudent {
+  id: number;
+  name: string;
+  grade: number;
 }
 
 export interface SingleQuestionJson {
@@ -128,4 +138,134 @@ export interface AdminExamDetail {
   created_at: string;
   updated_at: string;
   exam_json: ExamJson;
+}
+
+export interface StudentExamSummary {
+  id: number;
+  subject: string;
+  title: string;
+  time_limit: number;
+  question_count: number;
+  last_score: number | null;
+  attempt_count: number;
+  created_at: string;
+}
+
+export interface StudentAttemptSummary {
+  id: number;
+  exam_id: number;
+  exam_title: string;
+  subject: string;
+  score: number;
+  earned_points: number;
+  max_points: number;
+  duration_sec: number;
+  status: AttemptStatus;
+  created_at: string;
+}
+
+export interface AdminAttemptSummary extends StudentAttemptSummary {
+  student_id: number;
+  student_name: string;
+  student_grade: number;
+}
+
+// Anti-Peek DTO cho màn hình làm bài (TUYỆT ĐỐI KHÔNG chứa đáp án hay lời giải)
+export interface TakeExamMeta {
+  id: number;
+  student_id: number;
+  student_name: string;
+  student_grade: number;
+  subject: string;
+  title: string;
+  time_limit: number;
+  question_count: number;
+}
+
+export type TakeExamQuestion =
+  | {
+      id: number;
+      order_index: number;
+      type: 'single';
+      content: string;
+      image_url: string | null;
+      options: string[];
+    }
+  | {
+      id: number;
+      order_index: number;
+      type: 'multi';
+      content: string;
+      image_url: string | null;
+      options: string[];
+    }
+  | {
+      id: number;
+      order_index: number;
+      type: 'tf';
+      content: string;
+      image_url: string | null;
+      items: Array<{ text: string }>;
+    }
+  | {
+      id: number;
+      order_index: number;
+      type: 'essay';
+      content: string;
+      image_url: string | null;
+      exact: boolean;
+    };
+
+export type StudentAnswerValue =
+  | number
+  | number[]
+  | Array<boolean | null>
+  | string
+  | null;
+
+export interface AttemptAnswerResult {
+  question_id: number;
+  type: QuestionType;
+  student_answer: StudentAnswerValue;
+  earned: number;
+  status: QuestionResultStatus;
+  ai_score: number | null;
+  ai_feedback: string | null;
+  parent_score: number | null;
+  parent_note?: string | null;
+}
+
+export interface AttemptDetailQuestion {
+  question_id: number;
+  order_index: number;
+  type: QuestionType;
+  content: string;
+  image_url: string | null;
+  explain: string | null;
+  payload: QuestionPayload | null;
+  result: AttemptAnswerResult;
+}
+
+export interface AttemptDetailResponse {
+  ok: true;
+  attempt: {
+    id: number;
+    exam_id: number;
+    student_id: number;
+    status: AttemptStatus;
+    score: number;
+    earned_points: number;
+    max_points: number;
+    duration_sec: number;
+    created_at: string;
+  };
+  exam: {
+    id: number;
+    subject: string;
+    title: string;
+    time_limit: number;
+    question_count: number;
+  };
+  student: PublicStudent;
+  detail_questions: AttemptDetailQuestion[];
 }
