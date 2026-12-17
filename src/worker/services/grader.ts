@@ -348,26 +348,28 @@ export async function gradeAttemptQuestions(options: GradeExamOptions): Promise<
       const job = pendingAiJobs[idx];
       const target = results[job.resultIndex];
 
-      if (outcome.status === 'fulfilled' && outcome.value.ok) {
-        target.ai_score = outcome.value.score;
-        target.ai_feedback = outcome.value.feedback;
-        target.earned = outcome.value.score;
-        target.status = deriveStatusFromPoints(outcome.value.score);
+      if (outcome.status === 'fulfilled') {
+        const gradeResult = outcome.value;
+        if (gradeResult.ok) {
+          target.ai_score = gradeResult.score;
+          target.ai_feedback = gradeResult.feedback;
+          target.earned = gradeResult.score;
+          target.status = deriveStatusFromPoints(gradeResult.score);
+          return;
+        }
+        console.error(`[LLM_GRADE_FAIL] question_id=${job.question.id}: ${gradeResult.reason}`);
+        aiErrors.push(`Câu ID ${job.question.id}: ${gradeResult.reason}`);
       } else {
         const reason =
-          outcome.status === 'fulfilled'
-            ? outcome.value.reason
-            : outcome.reason instanceof Error
-              ? outcome.reason.message
-              : String(outcome.reason);
+          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
         console.error(`[LLM_GRADE_FAIL] question_id=${job.question.id}: ${reason}`);
         aiErrors.push(`Câu ID ${job.question.id}: ${reason}`);
-
-        target.ai_score = null;
-        target.ai_feedback = null;
-        target.earned = 0;
-        target.status = 'pending_ai';
       }
+
+      target.ai_score = null;
+      target.ai_feedback = null;
+      target.earned = 0;
+      target.status = 'pending_ai';
     });
   }
 
@@ -460,20 +462,22 @@ export async function regradePendingAiForAttempt(options: {
       const job = jobs[idx];
       const target = updatedResults[job.index];
 
-      if (outcome.status === 'fulfilled' && outcome.value.ok) {
-        regradedCount += 1;
-        target.ai_score = outcome.value.score;
-        target.ai_feedback = outcome.value.feedback;
-        target.earned = outcome.value.score;
-        const effective = getEffectiveQuestionPoints(target);
-        target.status = deriveStatusFromPoints(effective);
+      if (outcome.status === 'fulfilled') {
+        const gradeResult = outcome.value;
+        if (gradeResult.ok) {
+          regradedCount += 1;
+          target.ai_score = gradeResult.score;
+          target.ai_feedback = gradeResult.feedback;
+          target.earned = gradeResult.score;
+          const effective = getEffectiveQuestionPoints(target);
+          target.status = deriveStatusFromPoints(effective);
+          return;
+        }
+        console.error(`[LLM_REGRADE_FAIL] question_id=${job.question.id}: ${gradeResult.reason}`);
+        regradeErrors.push(`Câu ID ${job.question.id}: ${gradeResult.reason}`);
       } else {
         const reason =
-          outcome.status === 'fulfilled'
-            ? outcome.value.reason
-            : outcome.reason instanceof Error
-              ? outcome.reason.message
-              : String(outcome.reason);
+          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
         console.error(`[LLM_REGRADE_FAIL] question_id=${job.question.id}: ${reason}`);
         regradeErrors.push(`Câu ID ${job.question.id}: ${reason}`);
       }
