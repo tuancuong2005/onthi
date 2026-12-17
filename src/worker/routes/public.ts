@@ -220,7 +220,6 @@ publicRoutes.get('/exams/:id/take', async (c) => {
     .bind(examId)
     .all<Omit<DbQuestionRow, 'explain'>>();
 
-  // Lọc thủ công từng trường an toàn để không bao giờ rò rỉ đáp án/lời giải
   const safeQuestions: TakeExamQuestion[] = (questionRows ?? []).map((row) => {
     const payload = JSON.parse(row.payload_json) as QuestionPayload;
 
@@ -342,7 +341,6 @@ publicRoutes.post('/attempts', async (c) => {
     return c.json({ ok: false, error: 'Đề thi này chưa có câu hỏi nào.' }, 400);
   }
 
-  // Hỗ trợ chế độ "Làm lại các câu sai" bằng tập con retry_question_ids
   let questionsToGrade = allQuestions;
   if (retry_question_ids && retry_question_ids.length > 0) {
     const retrySet = new Set(retry_question_ids);
@@ -361,6 +359,7 @@ publicRoutes.post('/attempts', async (c) => {
     studentGrade: studentRow.grade,
     subject: examRow.subject,
     llmGateway: c.env.LLM_GATEWAY,
+    gatewaySecret: c.env.GATEWAY_SECRET,
   });
 
   const insertRes = await c.env.DB.prepare(
@@ -558,6 +557,7 @@ publicRoutes.post('/attempts/:id/regrade-ai', async (c) => {
     studentGrade: attemptRow.student_grade,
     subject: attemptRow.subject,
     llmGateway: c.env.LLM_GATEWAY,
+    gatewaySecret: c.env.GATEWAY_SECRET,
   });
 
   await c.env.DB.prepare(
@@ -582,6 +582,7 @@ publicRoutes.post('/attempts/:id/regrade-ai', async (c) => {
     earned_points: regraded.earned_points,
     max_points: regraded.max_points,
     regraded_count: regraded.regradedCount,
+    regrade_errors: regraded.regradeErrors,
     results: regraded.results,
   });
 });

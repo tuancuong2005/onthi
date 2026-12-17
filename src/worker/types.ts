@@ -4,6 +4,7 @@ export interface Bindings {
   ASSETS: Fetcher;
   PARENT_PIN: string;
   SESSION_SECRET: string;
+  GATEWAY_SECRET?: string;
 }
 
 export interface Variables {

@@ -286,7 +286,6 @@ adminRoutes.post('/exams/import', async (c) => {
 
   const exam = validation.data;
 
-  // Ghi nguyên tử bảng exams và toàn bộ bảng questions trong cùng 1 db.batch()
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `INSERT INTO exams (student_id, subject, title, time_limit, question_count)
@@ -428,7 +427,6 @@ adminRoutes.put('/exams/:id', async (c) => {
 
   const exam = validation.data;
 
-  // Cập nhật đề và thay thế danh sách câu hỏi nguyên tử trong cùng 1 db.batch()
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE exams
@@ -612,6 +610,7 @@ adminRoutes.post('/attempts/:id/regrade-ai', async (c) => {
     studentGrade: attemptRow.student_grade,
     subject: attemptRow.subject,
     llmGateway: c.env.LLM_GATEWAY,
+    gatewaySecret: c.env.GATEWAY_SECRET,
   });
 
   await c.env.DB.prepare(
@@ -636,6 +635,7 @@ adminRoutes.post('/attempts/:id/regrade-ai', async (c) => {
     earned_points: regraded.earned_points,
     max_points: regraded.max_points,
     regraded_count: regraded.regradedCount,
+    regrade_errors: regraded.regradeErrors,
     results: regraded.results,
   });
 });

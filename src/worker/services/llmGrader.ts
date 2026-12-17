@@ -18,6 +18,11 @@ export type LlmEssayGradeOutput =
       reason: string;
     };
 
+export interface LlmGatewayCallOptions {
+  gatewaySecret?: string;
+}
+
+const GATEWAY_INTERNAL_URL = 'https://internal/generate';
 const PER_QUESTION_TIMEOUT_MS = 15_000;
 
 function buildPrompts(input: LlmEssayGradeInput): {
@@ -59,22 +64,29 @@ function buildPrompts(input: LlmEssayGradeInput): {
 }
 
 function quantizeScore(raw: unknown): number | null {
-  const numeric = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim().replace(',', '.')) : NaN;
+  const numeric =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string'
+        ? Number(raw.trim().replace(',', '.'))
+        : NaN;
+
   if (!Number.isFinite(numeric)) {
     return null;
   }
+
   const clamped = Math.max(0, Math.min(1, numeric));
   // Làm tròn về các mốc chuẩn 0, 0.25, 0.5, 0.75, 1
   return Math.round(clamped * 4) / 4;
 }
 
-function stripMarkdownFences(text: string): string {
-  const trimmed = text.trim();
-  const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+function stripReasoningAndFences(text: string): string {
+  const withoutThink = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fencedMatch = withoutThink.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   if (fencedMatch && fencedMatch[1]) {
     return fencedMatch[1].trim();
   }
-  return trimmed.replace(/```json/gi, '').replace(/```/g, '').trim();
+  return withoutThink.replace(/```json/gi, '').replace(/```/g, '').trim();
 }
 
 function tryParseGradeObject(rawObj: unknown): { score: number; feedback: string } | null {
@@ -96,74 +108,15 @@ function tryParseGradeObject(rawObj: unknown): { score: number; feedback: string
   return { score, feedback };
 }
 
-function extractTextFromGatewayPayload(payload: unknown): string | null {
-  if (typeof payload === 'string') {
-    return payload;
-  }
-  if (!payload || typeof payload !== 'object') {
-    return null;
-  }
-
-  const obj = payload as Record<string, unknown>;
-
-  // OpenAI-compatible format: { choices: [{ message: { content: "..." } }] }
-  if (Array.isArray(obj.choices) && obj.choices.length > 0) {
-    const first = obj.choices[0] as Record<string, unknown> | undefined;
-    if (first && typeof first === 'object') {
-      const msg = first.message as Record<string, unknown> | undefined;
-      if (msg && typeof msg.content === 'string') {
-        return msg.content;
-      }
-      if (typeof first.text === 'string') {
-        return first.text;
-      }
-    }
-  }
-
-  // Gemini-compatible format: { candidates: [{ content: { parts: [{ text: "..." }] } }] }
-  if (Array.isArray(obj.candidates) && obj.candidates.length > 0) {
-    const first = obj.candidates[0] as Record<string, unknown> | undefined;
-    const content = first?.content as Record<string, unknown> | undefined;
-    const parts = content?.parts;
-    if (Array.isArray(parts) && parts.length > 0) {
-      const joined = parts
-        .map((p) => (p && typeof p === 'object' ? (p as Record<string, unknown>).text : ''))
-        .filter((t): t is string => typeof t === 'string')
-        .join('\n')
-        .trim();
-      if (joined) return joined;
-    }
-  }
-
-  // Các trường phổ biến của custom gateway nội bộ
-  for (const key of ['content', 'text', 'response', 'reply', 'output', 'answer', 'message']) {
-    if (typeof obj[key] === 'string' && (obj[key] as string).trim().length > 0) {
-      return obj[key] as string;
-    }
-  }
-
-  // Trường hợp bọc bên trong { data: ... } hoặc { result: ... }
-  if (obj.data && typeof obj.data === 'object') {
-    const nested = extractTextFromGatewayPayload(obj.data);
-    if (nested) return nested;
-  }
-  if (obj.result && typeof obj.result === 'object') {
-    const nested = extractTextFromGatewayPayload(obj.result);
-    if (nested) return nested;
-  }
-
-  return null;
-}
-
 function parseGradeFromModelText(rawText: string): { score: number; feedback: string } | null {
-  const cleaned = stripMarkdownFences(rawText);
+  const cleaned = stripReasoningAndFences(rawText);
 
   try {
     const direct = JSON.parse(cleaned) as unknown;
     const parsed = tryParseGradeObject(direct);
     if (parsed) return parsed;
   } catch {
-    // Thử trích xuất khối JSON đầu tiên có dạng { ... }
+    // Thử trích xuất khối JSON đầu tiên nếu model thêm câu dẫn phía trước/sau
   }
 
   const startIdx = cleaned.indexOf('{');
@@ -182,18 +135,57 @@ function parseGradeFromModelText(rawText: string): { score: number; feedback: st
   return null;
 }
 
+function extractFallbackText(record: Record<string, unknown>): string | null {
+  // Chuẩn phản hồi chính của llm-gateway-ketoan: { ok, text, json, ... }
+  if (typeof record.text === 'string' && record.text.trim().length > 0) {
+    return record.text;
+  }
+
+  // Fallback OpenAI-compatible
+  if (Array.isArray(record.choices) && record.choices.length > 0) {
+    const first = record.choices[0] as Record<string, unknown> | undefined;
+    const msg = first?.message as Record<string, unknown> | undefined;
+    if (msg && typeof msg.content === 'string') return msg.content;
+    if (typeof first?.text === 'string') return first.text;
+  }
+
+  // Fallback Gemini-compatible
+  if (Array.isArray(record.candidates) && record.candidates.length > 0) {
+    const first = record.candidates[0] as Record<string, unknown> | undefined;
+    const content = first?.content as Record<string, unknown> | undefined;
+    const parts = content?.parts;
+    if (Array.isArray(parts) && parts.length > 0) {
+      const joined = parts
+        .map((p) => (p && typeof p === 'object' ? (p as Record<string, unknown>).text : ''))
+        .filter((t): t is string => typeof t === 'string')
+        .join('\n')
+        .trim();
+      if (joined) return joined;
+    }
+  }
+
+  for (const key of ['content', 'reply', 'output', 'response', 'answer', 'message']) {
+    if (typeof record[key] === 'string' && (record[key] as string).trim().length > 0) {
+      return record[key] as string;
+    }
+  }
+
+  return null;
+}
+
 /**
- * Gọi Service Binding LLM_GATEWAY (llm-gateway-ketoan) để chấm 1 câu tự luận.
- * Có AbortController timeout tối đa 15 giây và parse JSON chịu lỗi.
+ * Gọi Service Binding LLM_GATEWAY (llm-gateway-ketoan) qua endpoint nội bộ POST https://internal/generate
+ * với profile text_json và jsonMode: true.
  */
 export async function gradeEssayWithLlm(
   gateway: Fetcher | undefined,
-  input: LlmEssayGradeInput
+  input: LlmEssayGradeInput,
+  options?: LlmGatewayCallOptions
 ): Promise<LlmEssayGradeOutput> {
   if (!gateway) {
     return {
       ok: false,
-      reason: 'Chưa cấu hình kết nối dịch vụ AI chấm tự luận (LLM_GATEWAY).',
+      reason: 'Chưa gắn Service Binding LLM_GATEWAY trỏ tới llm-gateway-ketoan.',
     };
   }
 
@@ -201,78 +193,40 @@ export async function gradeEssayWithLlm(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), PER_QUESTION_TIMEOUT_MS);
 
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  const secret = options?.gatewaySecret?.trim();
+  if (secret) {
+    headers['X-Gateway-Secret'] = secret;
+  }
+
   try {
-    const candidates: Array<{ url: string; body: Record<string, unknown> }> = [
-      {
-        url: 'https://llm-gateway-ketoan/v1/chat/completions',
-        body: {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature: 0.1,
-          max_tokens: 320,
-        },
-      },
-      {
-        url: 'https://llm-gateway-ketoan/chat',
-        body: {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          prompt: `${systemPrompt}\n\n${userPrompt}`,
-          temperature: 0.1,
-          max_tokens: 320,
-        },
-      },
-      {
-        url: 'https://llm-gateway-ketoan/',
-        body: {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          prompt: `${systemPrompt}\n\n${userPrompt}`,
-          temperature: 0.1,
-          max_tokens: 320,
-        },
-      },
-    ];
-
-    let response: Response | null = null;
-    for (let i = 0; i < candidates.length; i += 1) {
-      const target = candidates[i];
-      const res = await gateway.fetch(target.url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(target.body),
-        signal: controller.signal,
-      });
-
-      // Nếu endpoint không tồn tại (404/405), thử endpoint fallback tiếp theo
-      if ((res.status === 404 || res.status === 405) && i < candidates.length - 1) {
-        continue;
-      }
-
-      response = res;
-      break;
-    }
-
-    if (!response) {
-      return { ok: false, reason: 'Không nhận được phản hồi từ dịch vụ AI.' };
-    }
+    const response = await gateway.fetch(GATEWAY_INTERNAL_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        profile: 'text_json',
+        systemPrompt,
+        userPrompt,
+        jsonMode: true,
+        temperature: 0.1,
+        maxTokens: 500,
+      }),
+      signal: controller.signal,
+    });
 
     const rawBodyText = await response.text();
     if (!response.ok) {
-      console.error('LLM_GATEWAY HTTP error:', response.status, rawBodyText.slice(0, 300));
-      return { ok: false, reason: `Dịch vụ AI trả về mã lỗi ${response.status}.` };
+      console.error('LLM_GATEWAY HTTP error:', response.status, rawBodyText.slice(0, 400));
+      return {
+        ok: false,
+        reason: `Gateway HTTP ${response.status}: ${rawBodyText.slice(0, 180)}`,
+      };
     }
 
-    // Trường hợp gateway trả về trực tiếp JSON { score, feedback } hoặc wrapper chuẩn OpenAI/Gemini
     let parsedJson: unknown = null;
     try {
       parsedJson = JSON.parse(rawBodyText);
@@ -280,15 +234,42 @@ export async function gradeEssayWithLlm(
       parsedJson = null;
     }
 
-    if (parsedJson) {
-      const directResult = tryParseGradeObject(parsedJson);
+    if (parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)) {
+      const record = parsedJson as Record<string, unknown>;
+
+      if (record.ok === false) {
+        const errDetail =
+          typeof record.error === 'string' && record.error.trim().length > 0
+            ? record.error.trim()
+            : 'Gateway trả về ok: false';
+        console.error('LLM_GATEWAY logical error:', errDetail);
+        return {
+          ok: false,
+          reason: `Gateway lỗi: ${errDetail}`,
+        };
+      }
+
+      // 1. Ưu tiên đọc trường json do llm-gateway-ketoan đã parse sẵn
+      if (record.json !== undefined && record.json !== null) {
+        const fromStructured =
+          typeof record.json === 'string'
+            ? parseGradeFromModelText(record.json)
+            : tryParseGradeObject(record.json);
+        if (fromStructured) {
+          return { ok: true, ...fromStructured };
+        }
+      }
+
+      // 2. Trường hợp phản hồi trực tiếp dạng { score, feedback }
+      const directResult = tryParseGradeObject(record);
       if (directResult) {
         return { ok: true, ...directResult };
       }
 
-      const extractedText = extractTextFromGatewayPayload(parsedJson);
-      if (extractedText) {
-        const fromText = parseGradeFromModelText(extractedText);
+      // 3. Fallback đọc trường text (hoặc wrapper OpenAI/Gemini nếu gateway chuyển tiếp nguyên mẫu)
+      const fallbackText = extractFallbackText(record);
+      if (fallbackText) {
+        const fromText = parseGradeFromModelText(fallbackText);
         if (fromText) {
           return { ok: true, ...fromText };
         }
@@ -300,14 +281,24 @@ export async function gradeEssayWithLlm(
       }
     }
 
-    console.error('LLM_GATEWAY unparseable response:', rawBodyText.slice(0, 300));
-    return { ok: false, reason: 'Phản hồi từ dịch vụ AI chưa đúng định dạng kết quả chấm.' };
+    console.error('LLM_GATEWAY unparseable response:', rawBodyText.slice(0, 400));
+    return {
+      ok: false,
+      reason: `Phản hồi không đúng định dạng {score, feedback}: ${rawBodyText.slice(0, 180)}`,
+    };
   } catch (err) {
     if ((err as Error).name === 'AbortError') {
-      return { ok: false, reason: 'Quá thời gian chờ dịch vụ AI chấm tự luận.' };
+      return {
+        ok: false,
+        reason: `Quá thời gian chờ ${PER_QUESTION_TIMEOUT_MS / 1000}s từ llm-gateway-ketoan.`,
+      };
     }
-    console.error('LLM_GATEWAY request failed:', err);
-    return { ok: false, reason: 'Không thể kết nối dịch vụ AI chấm tự luận.' };
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('LLM_GATEWAY request failed:', msg);
+    return {
+      ok: false,
+      reason: `Lỗi kết nối LLM_GATEWAY: ${msg}`,
+    };
   } finally {
     clearTimeout(timeoutId);
   }

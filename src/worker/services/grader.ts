@@ -47,7 +47,6 @@ function isExactTextMatch(studentText: string, acceptedList: string[]): boolean 
       return true;
     }
 
-    // So khớp giá trị số tương đương (VD: "100" và "100,0" hoặc "100.0")
     if (studentIsNumeric && NUMERIC_TEXT_REGEX.test(normAccepted)) {
       const acceptedNum = Number(normAccepted.replace(',', '.'));
       if (Number.isFinite(studentNum) && Number.isFinite(acceptedNum) && studentNum === acceptedNum) {
@@ -179,6 +178,7 @@ export interface GradeExamOptions {
   studentGrade: number;
   subject: string;
   llmGateway: Fetcher | undefined;
+  gatewaySecret?: string;
 }
 
 /**
@@ -191,10 +191,12 @@ export async function gradeAttemptQuestions(options: GradeExamOptions): Promise<
   score: number;
   earned_points: number;
   max_points: number;
+  aiErrors: string[];
 }> {
-  const { questions, rawAnswers, studentGrade, subject, llmGateway } = options;
+  const { questions, rawAnswers, studentGrade, subject, llmGateway, gatewaySecret } = options;
   const results: AttemptAnswerResult[] = [];
   const pendingAiJobs: PendingAiJob[] = [];
+  const aiErrors: string[] = [];
 
   for (const question of questions) {
     const rawValue = rawAnswers[String(question.id)];
@@ -288,7 +290,7 @@ export async function gradeAttemptQuestions(options: GradeExamOptions): Promise<
     }
 
     const aiPayload = payload as EssayAiPayload;
-    // Quy tắc BA/TDD: Bỏ trống câu tự luận -> 0 điểm ngay, TUYỆT ĐỐI không gọi AI
+    // Bỏ trống câu tự luận -> 0 điểm ngay, không gọi AI
     if (trimmedEssay.length === 0) {
       results.push({
         question_id: question.id,
@@ -327,14 +329,18 @@ export async function gradeAttemptQuestions(options: GradeExamOptions): Promise<
   if (pendingAiJobs.length > 0) {
     const settled = await Promise.allSettled(
       pendingAiJobs.map((job) =>
-        gradeEssayWithLlm(llmGateway, {
-          grade: studentGrade,
-          subject,
-          questionText: job.question.content,
-          sampleAnswer: job.payload.sample_answer,
-          keywords: job.payload.keywords ?? [],
-          studentAnswer: job.studentAnswer,
-        })
+        gradeEssayWithLlm(
+          llmGateway,
+          {
+            grade: studentGrade,
+            subject,
+            questionText: job.question.content,
+            sampleAnswer: job.payload.sample_answer,
+            keywords: job.payload.keywords ?? [],
+            studentAnswer: job.studentAnswer,
+          },
+          { gatewaySecret }
+        )
       )
     );
 
@@ -348,6 +354,15 @@ export async function gradeAttemptQuestions(options: GradeExamOptions): Promise<
         target.earned = outcome.value.score;
         target.status = deriveStatusFromPoints(outcome.value.score);
       } else {
+        const reason =
+          outcome.status === 'fulfilled'
+            ? outcome.value.reason
+            : outcome.reason instanceof Error
+              ? outcome.reason.message
+              : String(outcome.reason);
+        console.error(`[LLM_GRADE_FAIL] question_id=${job.question.id}: ${reason}`);
+        aiErrors.push(`Câu ID ${job.question.id}: ${reason}`);
+
         target.ai_score = null;
         target.ai_feedback = null;
         target.earned = 0;
@@ -359,6 +374,7 @@ export async function gradeAttemptQuestions(options: GradeExamOptions): Promise<
   const totals = computeAttemptTotals(results);
   return {
     results,
+    aiErrors,
     ...totals,
   };
 }
@@ -372,16 +388,20 @@ export async function regradePendingAiForAttempt(options: {
   studentGrade: number;
   subject: string;
   llmGateway: Fetcher | undefined;
+  gatewaySecret?: string;
 }): Promise<{
   results: AttemptAnswerResult[];
   regradedCount: number;
+  regradeErrors: string[];
   status: AttemptStatus;
   score: number;
   earned_points: number;
   max_points: number;
 }> {
-  const { existingResults, questionById, studentGrade, subject, llmGateway } = options;
+  const { existingResults, questionById, studentGrade, subject, llmGateway, gatewaySecret } =
+    options;
   const updatedResults: AttemptAnswerResult[] = existingResults.map((r) => ({ ...r }));
+  const regradeErrors: string[] = [];
 
   const jobs: Array<{
     index: number;
@@ -406,11 +426,11 @@ export async function regradePendingAiForAttempt(options: {
     if (!question) return;
 
     const payload = JSON.parse(question.payload_json) as QuestionPayload;
-    if ('exact' in payload && payload.exact === false) {
+    if ('exact' in payload && payload.exact !== true) {
       jobs.push({
         index,
         question,
-        payload,
+        payload: payload as EssayAiPayload,
         studentAnswer: studentText,
       });
     }
@@ -421,14 +441,18 @@ export async function regradePendingAiForAttempt(options: {
   if (jobs.length > 0) {
     const settled = await Promise.allSettled(
       jobs.map((job) =>
-        gradeEssayWithLlm(llmGateway, {
-          grade: studentGrade,
-          subject,
-          questionText: job.question.content,
-          sampleAnswer: job.payload.sample_answer,
-          keywords: job.payload.keywords ?? [],
-          studentAnswer: job.studentAnswer,
-        })
+        gradeEssayWithLlm(
+          llmGateway,
+          {
+            grade: studentGrade,
+            subject,
+            questionText: job.question.content,
+            sampleAnswer: job.payload.sample_answer,
+            keywords: job.payload.keywords ?? [],
+            studentAnswer: job.studentAnswer,
+          },
+          { gatewaySecret }
+        )
       )
     );
 
@@ -443,6 +467,15 @@ export async function regradePendingAiForAttempt(options: {
         target.earned = outcome.value.score;
         const effective = getEffectiveQuestionPoints(target);
         target.status = deriveStatusFromPoints(effective);
+      } else {
+        const reason =
+          outcome.status === 'fulfilled'
+            ? outcome.value.reason
+            : outcome.reason instanceof Error
+              ? outcome.reason.message
+              : String(outcome.reason);
+        console.error(`[LLM_REGRADE_FAIL] question_id=${job.question.id}: ${reason}`);
+        regradeErrors.push(`Câu ID ${job.question.id}: ${reason}`);
       }
     });
   }
@@ -451,6 +484,7 @@ export async function regradePendingAiForAttempt(options: {
   return {
     results: updatedResults,
     regradedCount,
+    regradeErrors,
     ...totals,
   };
 }
