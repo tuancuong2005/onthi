@@ -28,7 +28,7 @@ describe('parseTeacherNoteWithLlm', () => {
 
     expect(res.ok).toBe(false);
     if (!res.ok) {
-      expect(res.reason).toContain('trống');
+      expect(res.reason).toContain('tin nhắn dặn dò');
     }
   });
 
