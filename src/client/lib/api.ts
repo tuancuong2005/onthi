@@ -5,13 +5,20 @@ import type {
   AttemptAnswerResult,
   AttemptDetailResponse,
   AttemptStatus,
+  DailyHabitRecord,
   ExamJson,
+  NoteCategory,
+  ParsedTeacherNoteItem,
   PublicStudent,
   StudentAttemptSummary,
   StudentExamSummary,
+  StudentPlannerResponse,
   StudentRecord,
+  StudentTimetable,
   TakeExamMeta,
   TakeExamQuestion,
+  TeacherNoteRecord,
+  TimetableSchedule,
 } from '../../shared/types';
 
 export class ApiError extends Error {
@@ -284,5 +291,195 @@ export async function overrideAttemptScore(
   return requestJson(`/api/admin/attempts/${attemptId}/override`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
+  });
+}
+
+// ===========================================================
+// CR_001: THỜI KHÓA BIỂU, VIỆC MỖI NGÀY & DẶN DÒ (HỌC SINH)
+// ===========================================================
+
+export async function getStudentPlanner(
+  studentId: number,
+  weekStart?: string
+): Promise<StudentPlannerResponse> {
+  const params = new URLSearchParams();
+  if (weekStart) params.set('week_start', weekStart);
+  const qs = params.toString();
+  return requestJson<StudentPlannerResponse>(
+    `/api/students/${studentId}/planner${qs ? `?${qs}` : ''}`,
+    {
+      method: 'GET',
+    }
+  );
+}
+
+export async function toggleStudentHabit(
+  studentId: number,
+  habitId: number,
+  logDate?: string
+): Promise<{
+  ok: true;
+  habit_id: number;
+  log_date: string;
+  completed: boolean;
+  completed_at: string | null;
+}> {
+  return requestJson(`/api/students/${studentId}/habits/${habitId}/toggle`, {
+    method: 'POST',
+    body: JSON.stringify(logDate ? { log_date: logDate } : {}),
+  });
+}
+
+export async function toggleStudentNote(
+  studentId: number,
+  noteId: number,
+  isDone?: boolean
+): Promise<{ ok: true; note: TeacherNoteRecord | null }> {
+  return requestJson(`/api/students/${studentId}/notes/${noteId}/toggle`, {
+    method: 'PATCH',
+    body: JSON.stringify(isDone === undefined ? {} : { is_done: isDone }),
+  });
+}
+
+// ===========================================================
+// CR_001: QUẢN LÝ THỜI KHÓA BIỂU, VIỆC MỖI NGÀY & DẶN DÒ (PHỤ HUYNH)
+// ===========================================================
+
+export async function getAdminStudentTimetable(
+  studentId: number
+): Promise<{ ok: true; student: PublicStudent; timetable: StudentTimetable }> {
+  return requestJson(`/api/admin/students/${studentId}/timetable`, {
+    method: 'GET',
+  });
+}
+
+export async function saveAdminStudentTimetable(
+  studentId: number,
+  payload: {
+    class_name: string;
+    schedule: TimetableSchedule;
+    subject_notes: string;
+  }
+): Promise<{ ok: true; timetable: StudentTimetable }> {
+  return requestJson(`/api/admin/students/${studentId}/timetable`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getAdminStudentHabits(
+  studentId: number
+): Promise<{ ok: true; habits: DailyHabitRecord[] }> {
+  return requestJson(`/api/admin/students/${studentId}/habits`, {
+    method: 'GET',
+  });
+}
+
+export async function createAdminStudentHabit(
+  studentId: number,
+  payload: {
+    title: string;
+    order_index?: number;
+    is_active?: boolean | number;
+  }
+): Promise<{ ok: true; habit: DailyHabitRecord }> {
+  return requestJson(`/api/admin/students/${studentId}/habits`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminStudentHabit(
+  studentId: number,
+  habitId: number,
+  payload: {
+    title: string;
+    order_index?: number;
+    is_active?: boolean | number;
+  }
+): Promise<{ ok: true; habit: DailyHabitRecord }> {
+  return requestJson(`/api/admin/students/${studentId}/habits/${habitId}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminStudentHabit(
+  studentId: number,
+  habitId: number
+): Promise<{ ok: true }> {
+  return requestJson(`/api/admin/students/${studentId}/habits/${habitId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function parseAdminNotesWithAi(payload: {
+  student_id: number;
+  assigned_date?: string;
+  raw_message: string;
+}): Promise<{
+  ok: true;
+  assigned_date: string;
+  items: ParsedTeacherNoteItem[];
+}> {
+  return requestJson('/api/admin/notes/parse-ai', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getAdminStudentNotes(
+  studentId: number,
+  isDone?: 0 | 1
+): Promise<{ ok: true; notes: TeacherNoteRecord[] }> {
+  const params = new URLSearchParams();
+  if (isDone === 0 || isDone === 1) {
+    params.set('is_done', String(isDone));
+  }
+  const qs = params.toString();
+  return requestJson(`/api/admin/students/${studentId}/notes${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+  });
+}
+
+export interface BatchNoteItemInput {
+  assigned_date?: string | null;
+  due_date?: string | null;
+  subject?: string | null;
+  category?: NoteCategory;
+  content: string;
+}
+
+export async function batchCreateAdminNotes(payload: {
+  student_id: number;
+  assigned_date?: string;
+  items: BatchNoteItemInput[];
+}): Promise<{ ok: true; inserted_count: number }> {
+  return requestJson('/api/admin/notes/batch', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminNote(
+  noteId: number,
+  payload: {
+    assigned_date?: string;
+    due_date?: string | null;
+    subject?: string | null;
+    category?: NoteCategory;
+    content?: string;
+    is_done?: boolean | number;
+  }
+): Promise<{ ok: true; note: TeacherNoteRecord | null }> {
+  return requestJson(`/api/admin/notes/${noteId}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminNote(noteId: number): Promise<{ ok: true }> {
+  return requestJson(`/api/admin/notes/${noteId}`, {
+    method: 'DELETE',
   });
 }
