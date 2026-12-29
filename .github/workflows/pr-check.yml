@@ -23,12 +23,12 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             CHANGED=$(git diff --name-only origin/main...HEAD)
-            if echo "$CHANGED" \vert{} grep -E '(^\vert{}/)wrangler\.(jsonc\vert{}toml)$'; then
+            if echo "$CHANGED" | grep -qE '(^|/)wrangler\.(jsonc|toml)$'; then
               echo "::error::PR sửa file cấu hình production wrangler.toml/jsonc (vi phạm AGENTS.md)."
               exit 1
             fi
           fi
-          if grep -rnE '^(<<<<<<< SEARCH|>>>>>>> REPLACE)$' src/ migrations/ scripts/ 2>/dev/null; then
+          if grep -rnE '^(<<<<<<< SEARCH|>>>>>>> REPLACE)$' src/ migrations/ scripts/ tests/ 2>/dev/null; then
             echo "::error::Phát hiện dấu vết patch chưa áp dụng trong mã nguồn."
             exit 1
           fi
