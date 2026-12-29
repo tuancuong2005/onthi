@@ -1,0 +1,63 @@
+name: Update Repo Map
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/REPO_MAP.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate-map:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+
+      - name: Generate docs/REPO_MAP.md
+        run: |
+          mkdir -p docs
+          {
+            echo "# REPO MAP — onthi (Auto-generated)"
+            echo ""
+            echo "- Updated (UTC): $(date -u '+%Y-%m-%d %H:%M:%S')"
+            echo "- Commit: \`$(git rev-parse --short HEAD)\`"
+            echo ""
+            echo "## 1. Cấu trúc mã nguồn & số dòng (\`src/\`, \`scripts/\`)"
+            echo '```text'
+            (find src scripts -type f 2>/dev/null || true) | sort | while IFS= read -r f; do
+              lines=$(wc -l < "$f" | tr -d ' ')
+              printf "%5s lines | %s\n" "$lines" "$f"
+            done
+            echo '```'
+            echo ""
+            echo "## 2. Tài liệu & CR (\`docs/\`)"
+            echo '```text'
+            (find docs -maxdepth 2 -type f ! -name 'REPO_MAP.md' 2>/dev/null || true) | sort
+            echo '```'
+            echo ""
+            echo "## 3. Danh sách Migrations (\`migrations/\`)"
+            echo '```text'
+            (find migrations -type f 2>/dev/null || true) | sort
+            echo '```'
+            echo ""
+            echo "## 4. API Routes (\`src/worker/\`)"
+            echo '```text'
+            (grep -rnE "\.(get|post|put|patch|delete|route)\(['\"\`]" src/worker/ 2>/dev/null || true) | sed 's/  */ /g' | awk 'NR<=200'
+            echo '```'
+          } > docs/REPO_MAP.md
+
+      - name: Commit REPO_MAP.md if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain docs/REPO_MAP.md)" ]; then
+            git add docs/REPO_MAP.md
+            git commit -m "chore: auto-update docs/REPO_MAP.md [skip ci]"
+            git push
+          else
+            echo "Không có thay đổi ở docs/REPO_MAP.md"
+          fi
