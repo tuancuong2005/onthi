@@ -1,12 +1,13 @@
 # REPO MAP — onthi (Auto-generated)
 
-- Updated (UTC): 2026-12-29 13:30:15
-- Commit: `220dbd0`
+- Updated (UTC): 2026-12-29 14:59:19
+- Commit: `5281663`
 
 ## 1. Cấu trúc mã nguồn & số dòng (`src/`, `scripts/`)
 ```text
    62 lines | scripts/cf-build-d1.mjs
   107 lines | src/client/App.tsx
+ 1421 lines | src/client/components/AdminPlannerTab.tsx
   527 lines | src/client/components/ExamJsonEditor.tsx
   124 lines | src/client/components/ImageZoomModal.tsx
   224 lines | src/client/components/PinModal.tsx
@@ -14,12 +15,12 @@
   179 lines | src/client/components/QuestionNavDrawer.tsx
   424 lines | src/client/hooks/useExamDraft.ts
    37 lines | src/client/index.css
-  288 lines | src/client/lib/api.ts
+  485 lines | src/client/lib/api.ts
   413 lines | src/client/lib/examValidator.ts
    81 lines | src/client/lib/format.ts
    80 lines | src/client/lib/router.tsx
    10 lines | src/client/main.tsx
- 1050 lines | src/client/pages/AdminPage.tsx
+ 1075 lines | src/client/pages/AdminPage.tsx
   752 lines | src/client/pages/ExamRunnerPage.tsx
   166 lines | src/client/pages/HomePage.tsx
  1050 lines | src/client/pages/ResultPage.tsx
