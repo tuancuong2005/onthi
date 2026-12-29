@@ -5,6 +5,7 @@ import type {
   AttemptDetailQuestion,
   AttemptDetailResponse,
   AttemptStatus,
+  DailyHabitWithStatus,
   EssayAiPayload,
   EssayExactPayload,
   MultiPayload,
@@ -13,8 +14,13 @@ import type {
   SinglePayload,
   StudentAttemptSummary,
   StudentExamSummary,
+  StudentPlannerResponse,
+  StudentTimetable,
   TakeExamMeta,
   TakeExamQuestion,
+  TeacherNoteRecord,
+  TimetableDayKey,
+  TimetableSchedule,
   TrueFalsePayload,
 } from '../../shared/types';
 import type { DbQuestionRow } from '../services/validator';
@@ -584,6 +590,363 @@ publicRoutes.post('/attempts/:id/regrade-ai', async (c) => {
     regraded_count: regraded.regradedCount,
     regrade_errors: regraded.regradeErrors,
     results: regraded.results,
+  });
+});
+
+// ===========================================================
+// CR_001: THỜI KHÓA BIỂU, VIỆC MỖI NGÀY & DẶN DÒ (HỌC SINH)
+// ===========================================================
+
+const TIMETABLE_DAYS: TimetableDayKey[] = ['2', '3', '4', '5', '6'];
+
+function getVietnamTodayDate(now: Date = new Date()): string {
+  const vnMs = now.getTime() + 7 * 60 * 60 * 1000;
+  return new Date(vnMs).toISOString().slice(0, 10);
+}
+
+function parseIsoDateUtc(dateStr: string): Date | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return null;
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return dt;
+}
+
+function getMondayOfDate(dateStr: string): string {
+  const dt = parseIsoDateUtc(dateStr);
+  if (!dt) return dateStr;
+  const day = dt.getUTCDay(); // 0=CN, 1=T2, ..., 6=T7
+  const diff = day === 0 ? -6 : 1 - day;
+  dt.setUTCDate(dt.getUTCDate() + diff);
+  return dt.toISOString().slice(0, 10);
+}
+
+function addDaysToIsoDate(dateStr: string, days: number): string {
+  const dt = parseIsoDateUtc(dateStr);
+  if (!dt) return dateStr;
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function emptyTimetableSchedule(): TimetableSchedule {
+  return { '2': [], '3': [], '4': [], '5': [], '6': [] };
+}
+
+function safeParseTimetableSchedule(rawJson: string | null | undefined): TimetableSchedule {
+  const schedule = emptyTimetableSchedule();
+  if (!rawJson) return schedule;
+
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      for (const day of TIMETABLE_DAYS) {
+        const list = record[day];
+        if (Array.isArray(list)) {
+          schedule[day] = list
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter((item) => item.length > 0);
+        }
+      }
+    }
+  } catch {
+    return schedule;
+  }
+
+  return schedule;
+}
+
+// 8. Lấy trọn bộ Thời khóa biểu, Việc mỗi ngày hôm nay và Dặn dò theo tuần
+publicRoutes.get('/students/:id/planner', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  if (!studentId) {
+    return c.json({ ok: false, error: 'Mã học sinh không hợp lệ.' }, 400);
+  }
+
+  const student = await c.env.DB.prepare(
+    'SELECT id, name, grade FROM students WHERE id = ?'
+  )
+    .bind(studentId)
+    .first<PublicStudent>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh này.' }, 404);
+  }
+
+  const today = getVietnamTodayDate();
+  const weekStartParam = c.req.query('week_start')?.trim();
+  let weekStart = getMondayOfDate(today);
+
+  if (weekStartParam) {
+    if (!parseIsoDateUtc(weekStartParam)) {
+      return c.json(
+        { ok: false, error: 'Tham số week_start phải đúng định dạng YYYY-MM-DD.' },
+        400
+      );
+    }
+    weekStart = weekStartParam;
+  }
+
+  const weekEnd = addDaysToIsoDate(weekStart, 6);
+
+  const [timetableRow, habitsRes, notesRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT student_id, class_name, schedule_json, subject_notes, updated_at
+       FROM student_timetables
+       WHERE student_id = ?`
+    )
+      .bind(studentId)
+      .first<{
+        student_id: number;
+        class_name: string;
+        schedule_json: string;
+        subject_notes: string;
+        updated_at: string | null;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT
+         h.id,
+         h.student_id,
+         h.title,
+         h.order_index,
+         h.is_active,
+         h.created_at,
+         l.completed_at
+       FROM daily_habits h
+       LEFT JOIN daily_habit_logs l
+         ON l.habit_id = h.id AND l.log_date = ?
+       WHERE h.student_id = ? AND h.is_active = 1
+       ORDER BY h.order_index ASC, h.id ASC`
+    )
+      .bind(today, studentId)
+      .all<{
+        id: number;
+        student_id: number;
+        title: string;
+        order_index: number;
+        is_active: number;
+        created_at: string;
+        completed_at: string | null;
+      }>(),
+    c.env.DB.prepare(
+      `SELECT
+         id,
+         student_id,
+         assigned_date,
+         due_date,
+         subject,
+         category,
+         content,
+         is_done,
+         done_at,
+         created_at,
+         updated_at
+       FROM teacher_notes
+       WHERE student_id = ?
+         AND (
+           is_done = 0
+           OR (assigned_date >= ? AND assigned_date <= ?)
+           OR (due_date IS NOT NULL AND due_date >= ? AND due_date <= ?)
+         )
+       ORDER BY
+         is_done ASC,
+         CASE WHEN category = 'exam' THEN 0 ELSE 1 END ASC,
+         COALESCE(due_date, assigned_date) ASC,
+         assigned_date DESC,
+         id DESC`
+    )
+      .bind(studentId, weekStart, weekEnd, weekStart, weekEnd)
+      .all<TeacherNoteRecord>(),
+  ]);
+
+  const timetable: StudentTimetable = {
+    student_id: studentId,
+    class_name: timetableRow?.class_name ?? '',
+    schedule: safeParseTimetableSchedule(timetableRow?.schedule_json),
+    subject_notes: timetableRow?.subject_notes ?? '',
+    updated_at: timetableRow?.updated_at ?? null,
+  };
+
+  const habits: DailyHabitWithStatus[] = (habitsRes.results ?? []).map((row) => ({
+    id: row.id,
+    student_id: row.student_id,
+    title: row.title,
+    order_index: Number(row.order_index ?? 0),
+    is_active: Number(row.is_active ?? 1),
+    created_at: row.created_at,
+    completed_today: Boolean(row.completed_at),
+    completed_at: row.completed_at ?? null,
+  }));
+
+  const notes: TeacherNoteRecord[] = (notesRes.results ?? []).map((row) => ({
+    ...row,
+    is_done: Number(row.is_done ?? 0),
+  }));
+
+  const pendingCount =
+    habits.filter((h) => !h.completed_today).length +
+    notes.filter((n) => n.is_done === 0).length;
+
+  const response: StudentPlannerResponse = {
+    ok: true,
+    student,
+    today,
+    week_start: weekStart,
+    week_end: weekEnd,
+    timetable,
+    habits,
+    notes,
+    pending_count: pendingCount,
+  };
+
+  return c.json(response);
+});
+
+// 9. Đánh dấu / bỏ đánh dấu hoàn thành 1 việc mỗi ngày cho ngày hôm nay (UTC+7)
+publicRoutes.post('/students/:id/habits/:habitId/toggle', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  const habitId = parsePositiveIntId(c.req.param('habitId'));
+
+  if (!studentId || !habitId) {
+    return c.json({ ok: false, error: 'Mã học sinh hoặc mã đầu việc không hợp lệ.' }, 400);
+  }
+
+  let logDate = getVietnamTodayDate();
+  try {
+    const raw = await c.req.json();
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const candidate = (raw as Record<string, unknown>).log_date;
+      if (typeof candidate === 'string' && candidate.trim().length > 0) {
+        if (!parseIsoDateUtc(candidate.trim())) {
+          return c.json(
+            { ok: false, error: 'Ngày log_date phải đúng định dạng YYYY-MM-DD.' },
+            400
+          );
+        }
+        logDate = candidate.trim();
+      }
+    }
+  } catch {
+    // Cho phép gọi POST không kèm body -> mặc định hôm nay theo giờ Việt Nam UTC+7
+  }
+
+  const habit = await c.env.DB.prepare(
+    'SELECT id FROM daily_habits WHERE id = ? AND student_id = ? AND is_active = 1'
+  )
+    .bind(habitId, studentId)
+    .first<{ id: number }>();
+
+  if (!habit) {
+    return c.json({ ok: false, error: 'Không tìm thấy đầu việc mỗi ngày này.' }, 404);
+  }
+
+  const existingLog = await c.env.DB.prepare(
+    'SELECT id FROM daily_habit_logs WHERE habit_id = ? AND log_date = ?'
+  )
+    .bind(habitId, logDate)
+    .first<{ id: number }>();
+
+  if (existingLog) {
+    await c.env.DB.prepare('DELETE FROM daily_habit_logs WHERE id = ?')
+      .bind(existingLog.id)
+      .run();
+
+    return c.json({
+      ok: true,
+      habit_id: habitId,
+      log_date: logDate,
+      completed: false,
+      completed_at: null,
+    });
+  }
+
+  await c.env.DB.prepare(
+    'INSERT INTO daily_habit_logs (habit_id, student_id, log_date) VALUES (?, ?, ?)'
+  )
+    .bind(habitId, studentId, logDate)
+    .run();
+
+  const inserted = await c.env.DB.prepare(
+    'SELECT completed_at FROM daily_habit_logs WHERE habit_id = ? AND log_date = ?'
+  )
+    .bind(habitId, logDate)
+    .first<{ completed_at: string }>();
+
+  return c.json({
+    ok: true,
+    habit_id: habitId,
+    log_date: logDate,
+    completed: true,
+    completed_at: inserted?.completed_at ?? null,
+  });
+});
+
+// 10. Đánh dấu / bỏ đánh dấu hoàn thành 1 đầu việc dặn dò của GVCN
+publicRoutes.patch('/students/:id/notes/:noteId/toggle', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  const noteId = parsePositiveIntId(c.req.param('noteId'));
+
+  if (!studentId || !noteId) {
+    return c.json({ ok: false, error: 'Mã học sinh hoặc mã dặn dò không hợp lệ.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id, is_done FROM teacher_notes WHERE id = ? AND student_id = ?'
+  )
+    .bind(noteId, studentId)
+    .first<{ id: number; is_done: number }>();
+
+  if (!existing) {
+    return c.json({ ok: false, error: 'Không tìm thấy đầu việc dặn dò này.' }, 404);
+  }
+
+  let nextDone = Number(existing.is_done) === 1 ? 0 : 1;
+  try {
+    const raw = await c.req.json();
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const requested = (raw as Record<string, unknown>).is_done;
+      if (typeof requested === 'boolean') {
+        nextDone = requested ? 1 : 0;
+      } else if (requested === 0 || requested === 1) {
+        nextDone = requested;
+      }
+    }
+  } catch {
+    // Cho phép gọi PATCH không kèm body để tự đảo trạng thái
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE teacher_notes
+     SET is_done = ?,
+         done_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END,
+         updated_at = datetime('now')
+     WHERE id = ? AND student_id = ?`
+  )
+    .bind(nextDone, nextDone, noteId, studentId)
+    .run();
+
+  const updated = await c.env.DB.prepare(
+    `SELECT
+       id, student_id, assigned_date, due_date, subject, category,
+       content, is_done, done_at, created_at, updated_at
+     FROM teacher_notes
+     WHERE id = ?`
+  )
+    .bind(noteId)
+    .first<TeacherNoteRecord>();
+
+  return c.json({
+    ok: true,
+    note: updated ? { ...updated, is_done: Number(updated.is_done ?? 0) } : null,
   });
 });
 

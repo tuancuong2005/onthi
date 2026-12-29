@@ -269,3 +269,68 @@ export interface AttemptDetailResponse {
   student: PublicStudent;
   detail_questions: AttemptDetailQuestion[];
 }
+
+// =======================================
+// CR_001: THỜI KHÓA BIỂU, VIỆC MỖI NGÀY & DẶN DÒ GVCN
+// =======================================
+
+export type NoteCategory = 'homework' | 'exam' | 'bring' | 'other';
+
+export type TimetableDayKey = '2' | '3' | '4' | '5' | '6';
+
+export type TimetableSchedule = Record<TimetableDayKey, string[]>;
+
+export interface StudentTimetable {
+  student_id: number;
+  class_name: string;
+  schedule: TimetableSchedule;
+  subject_notes: string;
+  updated_at: string | null;
+}
+
+export interface DailyHabitRecord {
+  id: number;
+  student_id: number;
+  title: string;
+  order_index: number;
+  is_active: number;
+  created_at: string;
+}
+
+export interface DailyHabitWithStatus extends DailyHabitRecord {
+  completed_today: boolean;
+  completed_at: string | null;
+}
+
+export interface TeacherNoteRecord {
+  id: number;
+  student_id: number;
+  assigned_date: string;
+  due_date: string | null;
+  subject: string | null;
+  category: NoteCategory;
+  content: string;
+  is_done: number;
+  done_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ParsedTeacherNoteItem {
+  content: string;
+  subject: string | null;
+  category: NoteCategory;
+  due_date: string | null;
+}
+
+export interface StudentPlannerResponse {
+  ok: true;
+  student: PublicStudent;
+  today: string;
+  week_start: string;
+  week_end: string;
+  timetable: StudentTimetable;
+  habits: DailyHabitWithStatus[];
+  notes: TeacherNoteRecord[];
+  pending_count: number;
+}
