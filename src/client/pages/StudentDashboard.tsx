@@ -3,11 +3,13 @@ import type {
   PublicStudent,
   StudentAttemptSummary,
   StudentExamSummary,
+  StudentPlannerResponse,
 } from '../../shared/types';
 import {
   ApiError,
   getStudentAttempts,
   getStudentExams,
+  getStudentPlanner,
 } from '../lib/api';
 import {
   formatDateTimeVi,
@@ -20,12 +22,13 @@ import {
 } from '../lib/format';
 import { useRouter } from '../lib/router';
 import { hasExamDraft } from '../hooks/useExamDraft';
+import StudentPlannerTab from '../components/StudentPlannerTab';
 
 interface StudentDashboardProps {
   studentId: number;
 }
 
-type DashboardTab = 'exams' | 'history';
+type DashboardTab = 'exams' | 'planner' | 'history';
 
 export default function StudentDashboard({ studentId }: StudentDashboardProps) {
   const { navigate } = useRouter();
@@ -37,6 +40,30 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
   const [attempts, setAttempts] = useState<StudentAttemptSummary[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>('');
+
+  const [planner, setPlanner] = useState<StudentPlannerResponse | null>(null);
+  const [plannerLoading, setPlannerLoading] = useState<boolean>(false);
+  const [plannerError, setPlannerError] = useState<string>('');
+
+  const loadPlannerWeek = useCallback(
+    async (weekStart?: string) => {
+      setPlannerLoading(true);
+      setPlannerError('');
+      try {
+        const res = await getStudentPlanner(studentId, weekStart);
+        setPlanner(res);
+      } catch (err) {
+        setPlannerError(
+          err instanceof ApiError
+            ? err.message
+            : 'Không thể tải sổ Dặn dò và Thời khóa biểu lúc này.'
+        );
+      } finally {
+        setPlannerLoading(false);
+      }
+    },
+    [studentId]
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -62,8 +89,10 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
 
   useEffect(() => {
     setSelectedSubject('ALL');
+    setPlanner(null);
     void loadData();
-  }, [loadData]);
+    void loadPlannerWeek();
+  }, [loadData, loadPlannerWeek]);
 
   const subjects = useMemo(() => {
     const set = new Set<string>();
@@ -113,39 +142,67 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 pt-5 sm:px-6">
-        {/* 2 Tab chính to rõ */}
-        <div className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E2E8F0] bg-white p-1.5 shadow-2xs sm:max-w-md">
+        {/* 3 Tab chính to rõ: Bài cần làm | Dặn dò | Lịch sử làm bài */}
+        <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[#E2E8F0] bg-white p-1.5 shadow-2xs sm:max-w-2xl sm:gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('exams')}
-            className={`flex items-center justify-center rounded-xl font-bold transition ${
-              isElementary ? 'h-12 text-base' : 'h-11 text-sm sm:text-base'
+            className={`flex items-center justify-center gap-1 rounded-xl px-2 font-bold transition ${
+              isElementary ? 'h-14 text-base' : 'h-12 text-sm sm:text-base'
             } ${
               activeTab === 'exams'
                 ? 'bg-[#2563EB] text-white shadow-xs'
                 : 'text-[#475569] hover:text-[#0F172A]'
             }`}
           >
-            Bài cần làm ({exams.length})
+            <span className="truncate">Bài cần làm</span>
+            <span className="hidden sm:inline">({exams.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('planner')}
+            className={`relative flex items-center justify-center gap-1.5 rounded-xl px-2 font-bold transition ${
+              isElementary ? 'h-14 text-base' : 'h-12 text-sm sm:text-base'
+            } ${
+              activeTab === 'planner'
+                ? 'bg-[#2563EB] text-white shadow-xs'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            <span className="truncate">Dặn dò</span>
+            {planner && planner.pending_count > 0 && (
+              <span
+                className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-xs font-extrabold ${
+                  activeTab === 'planner'
+                    ? 'bg-white text-[#DC2626]'
+                    : 'bg-[#EF4444] text-white'
+                }`}
+                aria-label={`${planner.pending_count} việc chưa xong`}
+              >
+                {planner.pending_count}
+              </span>
+            )}
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('history')}
-            className={`flex items-center justify-center rounded-xl font-bold transition ${
-              isElementary ? 'h-12 text-base' : 'h-11 text-sm sm:text-base'
+            className={`flex items-center justify-center gap-1 rounded-xl px-2 font-bold transition ${
+              isElementary ? 'h-14 text-base' : 'h-12 text-sm sm:text-base'
             } ${
               activeTab === 'history'
                 ? 'bg-[#2563EB] text-white shadow-xs'
                 : 'text-[#475569] hover:text-[#0F172A]'
             }`}
           >
-            Lịch sử làm bài ({attempts.length})
+            <span className="truncate">Lịch sử làm bài</span>
+            <span className="hidden sm:inline">({attempts.length})</span>
           </button>
         </div>
 
-        {/* Trạng thái tải / lỗi */}
-        {loading && (
+        {/* Trạng thái tải / lỗi cho Bài cần làm & Lịch sử */}
+        {activeTab !== 'planner' && loading && (
           <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {[1, 2, 3].map((item) => (
               <div
@@ -156,7 +213,7 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
           </div>
         )}
 
-        {!loading && error && (
+        {activeTab !== 'planner' && !loading && error && (
           <div className="mt-6 rounded-2xl border border-[#FCA5A5] bg-[#FEE2E2] p-6 text-center">
             <p className="text-sm font-medium text-[#DC2626]">{error}</p>
             <button
@@ -167,6 +224,19 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
               Thử tải lại
             </button>
           </div>
+        )}
+
+        {/* TAB 2: DẶN DÒ & THỜI KHÓA BIỂU */}
+        {activeTab === 'planner' && (
+          <StudentPlannerTab
+            studentId={studentId}
+            isElementary={isElementary}
+            planner={planner}
+            loading={plannerLoading}
+            error={plannerError}
+            onReloadWeek={loadPlannerWeek}
+            onPlannerChange={setPlanner}
+          />
         )}
 
         {/* TAB 1: BÀI CẦN LÀM */}
