@@ -1,7 +1,7 @@
 # REPO MAP — onthi (Auto-generated)
 
-- Updated (UTC): 2026-12-29 13:05:40
-- Commit: `f907022`
+- Updated (UTC): 2026-12-29 13:30:15
+- Commit: `220dbd0`
 
 ## 1. Cấu trúc mã nguồn & số dòng (`src/`, `scripts/`)
 ```text
@@ -24,15 +24,16 @@
   166 lines | src/client/pages/HomePage.tsx
  1050 lines | src/client/pages/ResultPage.tsx
   359 lines | src/client/pages/StudentDashboard.tsx
-  271 lines | src/shared/types.ts
-   82 lines | src/worker/db/ensureSchema.ts
+  336 lines | src/shared/types.ts
+  126 lines | src/worker/db/ensureSchema.ts
    85 lines | src/worker/index.ts
   190 lines | src/worker/middleware/auth.ts
-  726 lines | src/worker/routes/admin.ts
+ 1495 lines | src/worker/routes/admin.ts
    90 lines | src/worker/routes/auth.ts
-  590 lines | src/worker/routes/public.ts
+  953 lines | src/worker/routes/public.ts
   511 lines | src/worker/services/grader.ts
   305 lines | src/worker/services/llmGrader.ts
+  465 lines | src/worker/services/noteParser.ts
   578 lines | src/worker/services/validator.ts
    17 lines | src/worker/types.ts
 ```
@@ -47,6 +48,7 @@ docs/SYSTEM_SPEC.md
 ```text
 migrations/0001_init.sql
 migrations/0002_seed.sql
+migrations/0003_planner.sql
 ```
 
 ## 4. API Routes (`src/worker/`)
@@ -55,26 +57,40 @@ src/worker/index.ts:41:app.get('/api/health', async (c) => {
 src/worker/index.ts:65:app.route('/api/auth', authRoutes);
 src/worker/index.ts:66:app.route('/api/admin', adminRoutes);
 src/worker/index.ts:67:app.route('/api', publicRoutes);
-src/worker/routes/admin.ts:79:adminRoutes.get('/students', async (c) => {
-src/worker/routes/admin.ts:90:adminRoutes.post('/students', async (c) => {
-src/worker/routes/admin.ts:123:adminRoutes.put('/students/:id', async (c) => {
-src/worker/routes/admin.ts:168:adminRoutes.delete('/students/:id', async (c) => {
-src/worker/routes/admin.ts:198:adminRoutes.get('/exams', async (c) => {
-src/worker/routes/admin.ts:250:adminRoutes.post('/exams/import', async (c) => {
-src/worker/routes/admin.ts:322:adminRoutes.get('/exams/:id', async (c) => {
-src/worker/routes/admin.ts:376:adminRoutes.put('/exams/:id', async (c) => {
-src/worker/routes/admin.ts:472:adminRoutes.delete('/exams/:id', async (c) => {
-src/worker/routes/admin.ts:499:adminRoutes.get('/attempts', async (c) => {
-src/worker/routes/admin.ts:562:adminRoutes.post('/attempts/:id/regrade-ai', async (c) => {
-src/worker/routes/admin.ts:643:adminRoutes.patch('/attempts/:id/override', async (c) => {
+src/worker/routes/admin.ts:86:adminRoutes.get('/students', async (c) => {
+src/worker/routes/admin.ts:97:adminRoutes.post('/students', async (c) => {
+src/worker/routes/admin.ts:130:adminRoutes.put('/students/:id', async (c) => {
+src/worker/routes/admin.ts:175:adminRoutes.delete('/students/:id', async (c) => {
+src/worker/routes/admin.ts:209:adminRoutes.get('/exams', async (c) => {
+src/worker/routes/admin.ts:261:adminRoutes.post('/exams/import', async (c) => {
+src/worker/routes/admin.ts:333:adminRoutes.get('/exams/:id', async (c) => {
+src/worker/routes/admin.ts:387:adminRoutes.put('/exams/:id', async (c) => {
+src/worker/routes/admin.ts:483:adminRoutes.delete('/exams/:id', async (c) => {
+src/worker/routes/admin.ts:510:adminRoutes.get('/attempts', async (c) => {
+src/worker/routes/admin.ts:573:adminRoutes.post('/attempts/:id/regrade-ai', async (c) => {
+src/worker/routes/admin.ts:654:adminRoutes.patch('/attempts/:id/override', async (c) => {
+src/worker/routes/admin.ts:947:adminRoutes.get('/students/:id/timetable', async (c) => {
+src/worker/routes/admin.ts:988:adminRoutes.put('/students/:id/timetable', async (c) => {
+src/worker/routes/admin.ts:1060:adminRoutes.get('/students/:id/habits', async (c) => {
+src/worker/routes/admin.ts:1086:adminRoutes.post('/students/:id/habits', async (c) => {
+src/worker/routes/admin.ts:1135:adminRoutes.put('/students/:id/habits/:habitId', async (c) => {
+src/worker/routes/admin.ts:1188:adminRoutes.delete('/students/:id/habits/:habitId', async (c) => {
+src/worker/routes/admin.ts:1218:adminRoutes.post('/notes/parse-ai', async (c) => {
+src/worker/routes/admin.ts:1281:adminRoutes.get('/students/:id/notes', async (c) => {
+src/worker/routes/admin.ts:1322:adminRoutes.post('/notes/batch', async (c) => {
+src/worker/routes/admin.ts:1377:adminRoutes.put('/notes/:noteId', async (c) => {
+src/worker/routes/admin.ts:1476:adminRoutes.delete('/notes/:noteId', async (c) => {
 src/worker/routes/auth.ts:23:authRoutes.post('/login', async (c) => {
 src/worker/routes/auth.ts:77:authRoutes.post('/logout', (c) => {
 src/worker/routes/auth.ts:82:authRoutes.get('/me', async (c) => {
-src/worker/routes/public.ts:64:publicRoutes.get('/students', async (c) => {
-src/worker/routes/public.ts:76:publicRoutes.get('/students/:id/exams', async (c) => {
-src/worker/routes/public.ts:142:publicRoutes.get('/students/:id/attempts', async (c) => {
-src/worker/routes/public.ts:187:publicRoutes.get('/exams/:id/take', async (c) => {
-src/worker/routes/public.ts:282:publicRoutes.post('/attempts', async (c) => {
-src/worker/routes/public.ts:395:publicRoutes.get('/attempts/:id', async (c) => {
-src/worker/routes/public.ts:509:publicRoutes.post('/attempts/:id/regrade-ai', async (c) => {
+src/worker/routes/public.ts:70:publicRoutes.get('/students', async (c) => {
+src/worker/routes/public.ts:82:publicRoutes.get('/students/:id/exams', async (c) => {
+src/worker/routes/public.ts:148:publicRoutes.get('/students/:id/attempts', async (c) => {
+src/worker/routes/public.ts:193:publicRoutes.get('/exams/:id/take', async (c) => {
+src/worker/routes/public.ts:288:publicRoutes.post('/attempts', async (c) => {
+src/worker/routes/public.ts:401:publicRoutes.get('/attempts/:id', async (c) => {
+src/worker/routes/public.ts:515:publicRoutes.post('/attempts/:id/regrade-ai', async (c) => {
+src/worker/routes/public.ts:669:publicRoutes.get('/students/:id/planner', async (c) => {
+src/worker/routes/public.ts:815:publicRoutes.post('/students/:id/habits/:habitId/toggle', async (c) => {
+src/worker/routes/public.ts:894:publicRoutes.patch('/students/:id/notes/:noteId/toggle', async (c) => {
 ```
