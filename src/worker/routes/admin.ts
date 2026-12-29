@@ -5,9 +5,16 @@ import type {
   AdminAttemptSummary,
   AdminExamDetail,
   AdminExamListItem,
+  DailyHabitRecord,
+  PublicStudent,
   StudentRecord,
+  StudentTimetable,
+  TeacherNoteRecord,
+  TimetableDayKey,
+  TimetableSchedule,
 } from '../../shared/types';
 import { requireParentAuth } from '../middleware/auth';
+import { parseTeacherNoteWithLlm } from '../services/noteParser';
 import {
   dbQuestionRowToJson,
   questionToPayloadJson,
@@ -180,6 +187,10 @@ adminRoutes.delete('/students/:id', async (c) => {
   }
 
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM daily_habit_logs WHERE student_id = ?').bind(studentId),
+    c.env.DB.prepare('DELETE FROM daily_habits WHERE student_id = ?').bind(studentId),
+    c.env.DB.prepare('DELETE FROM teacher_notes WHERE student_id = ?').bind(studentId),
+    c.env.DB.prepare('DELETE FROM student_timetables WHERE student_id = ?').bind(studentId),
     c.env.DB.prepare('DELETE FROM attempts WHERE student_id = ?').bind(studentId),
     c.env.DB.prepare(
       'DELETE FROM questions WHERE exam_id IN (SELECT id FROM exams WHERE student_id = ?)'
@@ -721,6 +732,764 @@ adminRoutes.patch('/attempts/:id/override', async (c) => {
     status: totals.status,
     results,
   });
+});
+
+// ===========================================================
+// 4. CR_001: QUẢN LÝ THỜI KHÓA BIỂU, VIỆC MỖI NGÀY & DẶN DÒ
+// ===========================================================
+
+const TIMETABLE_DAYS: TimetableDayKey[] = ['2', '3', '4', '5', '6'];
+
+function getVietnamTodayDate(now: Date = new Date()): string {
+  const vnMs = now.getTime() + 7 * 60 * 60 * 1000;
+  return new Date(vnMs).toISOString().slice(0, 10);
+}
+
+function isValidIsoDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return false;
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function emptyTimetableSchedule(): TimetableSchedule {
+  return { '2': [], '3': [], '4': [], '5': [], '6': [] };
+}
+
+function normalizeTimetableSchedule(raw: unknown): TimetableSchedule {
+  const schedule = emptyTimetableSchedule();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return schedule;
+  }
+  const record = raw as Record<string, unknown>;
+  for (const day of TIMETABLE_DAYS) {
+    const list = record[day];
+    if (Array.isArray(list)) {
+      schedule[day] = list
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+        .slice(0, 15);
+    }
+  }
+  return schedule;
+}
+
+function safeParseTimetableSchedule(rawJson: string | null | undefined): TimetableSchedule {
+  if (!rawJson) return emptyTimetableSchedule();
+  try {
+    return normalizeTimetableSchedule(JSON.parse(rawJson));
+  } catch {
+    return emptyTimetableSchedule();
+  }
+}
+
+const isoDateStringSchema = z
+  .string()
+  .transform((v) => v.trim())
+  .refine((v) => isValidIsoDate(v), {
+    message: 'Ngày phải đúng định dạng YYYY-MM-DD.',
+  });
+
+const optionalIsoDateSchema = z
+  .union([z.string(), z.null(), z.undefined()])
+  .transform((v) => {
+    if (typeof v !== 'string') return null;
+    const trimmed = v.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  })
+  .refine((v) => v === null || isValidIsoDate(v), {
+    message: 'Ngày hạn phải đúng định dạng YYYY-MM-DD.',
+  });
+
+const noteCategorySchema = z.enum(['homework', 'exam', 'bring', 'other']);
+
+const timetablePayloadSchema = z.object({
+  class_name: z
+    .string()
+    .optional()
+    .default('')
+    .transform((v) => v.trim().slice(0, 120)),
+  schedule: z.unknown().transform((v) => normalizeTimetableSchedule(v)),
+  subject_notes: z
+    .string()
+    .optional()
+    .default('')
+    .transform((v) => v.trim().slice(0, 2000)),
+});
+
+const habitPayloadSchema = z.object({
+  title: z
+    .string({ required_error: 'Vui lòng nhập tên việc mỗi ngày.' })
+    .transform((v) => v.trim())
+    .refine((v) => v.length >= 1 && v.length <= 200, {
+      message: 'Tên việc mỗi ngày phải từ 1 đến 200 ký tự.',
+    }),
+  order_index: z
+    .union([z.number(), z.string(), z.undefined()])
+    .transform((v) => (v === undefined ? 0 : Number(v)))
+    .refine((v) => Number.isInteger(v) && v >= 0 && v <= 999, {
+      message: 'Thứ tự hiển thị không hợp lệ.',
+    }),
+  is_active: z
+    .union([z.boolean(), z.number(), z.undefined()])
+    .transform((v) => {
+      if (v === undefined) return 1;
+      if (typeof v === 'boolean') return v ? 1 : 0;
+      return v === 0 ? 0 : 1;
+    }),
+});
+
+const parseNotesAiSchema = z.object({
+  student_id: z
+    .union([z.number(), z.string()])
+    .transform((v) => Number(v))
+    .refine((v) => Number.isInteger(v) && v > 0, {
+      message: 'Vui lòng chọn học sinh hợp lệ.',
+    }),
+  assigned_date: z
+    .union([z.string(), z.undefined(), z.null()])
+    .transform((v) => {
+      if (typeof v !== 'string' || v.trim().length === 0) {
+        return getVietnamTodayDate();
+      }
+      return v.trim();
+    })
+    .refine((v) => isValidIsoDate(v), {
+      message: 'Ngày cô nhắn phải đúng định dạng YYYY-MM-DD.',
+    }),
+  raw_message: z
+    .string({ required_error: 'Vui lòng dán nội dung tin nhắn GVCN.' })
+    .transform((v) => v.trim())
+    .refine((v) => v.length >= 1 && v.length <= 6000, {
+      message: 'Nội dung tin nhắn phải từ 1 đến 6000 ký tự.',
+    }),
+});
+
+const batchNoteItemSchema = z.object({
+  assigned_date: optionalIsoDateSchema,
+  due_date: optionalIsoDateSchema,
+  subject: z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((v) => {
+      if (typeof v !== 'string') return null;
+      const trimmed = v.trim();
+      return trimmed.length > 0 ? trimmed.slice(0, 60) : null;
+    }),
+  category: noteCategorySchema.optional().default('homework'),
+  content: z
+    .string({ required_error: 'Nội dung dặn dò không được để trống.' })
+    .transform((v) => v.trim())
+    .refine((v) => v.length >= 1 && v.length <= 500, {
+      message: 'Nội dung mỗi đầu việc phải từ 1 đến 500 ký tự.',
+    }),
+});
+
+const batchNotesPayloadSchema = z.object({
+  student_id: z
+    .union([z.number(), z.string()])
+    .transform((v) => Number(v))
+    .refine((v) => Number.isInteger(v) && v > 0, {
+      message: 'Vui lòng chọn học sinh hợp lệ.',
+    }),
+  assigned_date: z
+    .union([z.string(), z.undefined(), z.null()])
+    .transform((v) => {
+      if (typeof v !== 'string' || v.trim().length === 0) {
+        return getVietnamTodayDate();
+      }
+      return v.trim();
+    })
+    .refine((v) => isValidIsoDate(v), {
+      message: 'Ngày cô dặn phải đúng định dạng YYYY-MM-DD.',
+    }),
+  items: z
+    .array(batchNoteItemSchema)
+    .min(1, { message: 'Danh sách dặn dò cần có ít nhất 1 đầu việc.' })
+    .max(50, { message: 'Chỉ hỗ trợ lưu tối đa 50 đầu việc mỗi lần.' }),
+});
+
+const updateNotePayloadSchema = z.object({
+  assigned_date: isoDateStringSchema.optional(),
+  due_date: optionalIsoDateSchema.optional(),
+  subject: z
+    .union([z.string(), z.null(), z.undefined()])
+    .transform((v) => {
+      if (v === undefined) return undefined;
+      if (typeof v !== 'string') return null;
+      const trimmed = v.trim();
+      return trimmed.length > 0 ? trimmed.slice(0, 60) : null;
+    }),
+  category: noteCategorySchema.optional(),
+  content: z
+    .string()
+    .transform((v) => v.trim())
+    .refine((v) => v.length >= 1 && v.length <= 500, {
+      message: 'Nội dung dặn dò phải từ 1 đến 500 ký tự.',
+    })
+    .optional(),
+  is_done: z
+    .union([z.boolean(), z.number(), z.undefined()])
+    .transform((v) => {
+      if (v === undefined) return undefined;
+      if (typeof v === 'boolean') return v ? 1 : 0;
+      return v === 1 ? 1 : 0;
+    }),
+});
+
+// 4.1. Lấy & Lưu Thời khóa biểu theo học sinh
+adminRoutes.get('/students/:id/timetable', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  if (!studentId) {
+    return c.json({ ok: false, error: 'Mã học sinh không hợp lệ.' }, 400);
+  }
+
+  const student = await c.env.DB.prepare(
+    'SELECT id, name, grade FROM students WHERE id = ?'
+  )
+    .bind(studentId)
+    .first<PublicStudent>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh này.' }, 404);
+  }
+
+  const row = await c.env.DB.prepare(
+    `SELECT student_id, class_name, schedule_json, subject_notes, updated_at
+     FROM student_timetables
+     WHERE student_id = ?`
+  )
+    .bind(studentId)
+    .first<{
+      student_id: number;
+      class_name: string;
+      schedule_json: string;
+      subject_notes: string;
+      updated_at: string | null;
+    }>();
+
+  const timetable: StudentTimetable = {
+    student_id: studentId,
+    class_name: row?.class_name ?? '',
+    schedule: safeParseTimetableSchedule(row?.schedule_json),
+    subject_notes: row?.subject_notes ?? '',
+    updated_at: row?.updated_at ?? null,
+  };
+
+  return c.json({ ok: true, student, timetable });
+});
+
+adminRoutes.put('/students/:id/timetable', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  if (!studentId) {
+    return c.json({ ok: false, error: 'Mã học sinh không hợp lệ.' }, 400);
+  }
+
+  const student = await c.env.DB.prepare('SELECT id FROM students WHERE id = ?')
+    .bind(studentId)
+    .first<{ id: number }>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh này.' }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu gửi lên không đúng định dạng.' }, 400);
+  }
+
+  const parsed = timetablePayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? 'Thông tin thời khóa biểu chưa hợp lệ.',
+      },
+      400
+    );
+  }
+
+  const scheduleJson = JSON.stringify(parsed.data.schedule);
+
+  await c.env.DB.prepare(
+    `INSERT INTO student_timetables (student_id, class_name, schedule_json, subject_notes, updated_at)
+     VALUES (?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(student_id) DO UPDATE SET
+       class_name = excluded.class_name,
+       schedule_json = excluded.schedule_json,
+       subject_notes = excluded.subject_notes,
+       updated_at = datetime('now')`
+  )
+    .bind(studentId, parsed.data.class_name, scheduleJson, parsed.data.subject_notes)
+    .run();
+
+  const updated = await c.env.DB.prepare(
+    `SELECT student_id, class_name, schedule_json, subject_notes, updated_at
+     FROM student_timetables
+     WHERE student_id = ?`
+  )
+    .bind(studentId)
+    .first<{
+      student_id: number;
+      class_name: string;
+      schedule_json: string;
+      subject_notes: string;
+      updated_at: string | null;
+    }>();
+
+  const timetable: StudentTimetable = {
+    student_id: studentId,
+    class_name: updated?.class_name ?? parsed.data.class_name,
+    schedule: safeParseTimetableSchedule(updated?.schedule_json),
+    subject_notes: updated?.subject_notes ?? parsed.data.subject_notes,
+    updated_at: updated?.updated_at ?? null,
+  };
+
+  return c.json({ ok: true, timetable });
+});
+
+// 4.2. Quản lý Việc mỗi ngày (Daily Habits)
+adminRoutes.get('/students/:id/habits', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  if (!studentId) {
+    return c.json({ ok: false, error: 'Mã học sinh không hợp lệ.' }, 400);
+  }
+
+  const student = await c.env.DB.prepare('SELECT id FROM students WHERE id = ?')
+    .bind(studentId)
+    .first<{ id: number }>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh này.' }, 404);
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, student_id, title, order_index, is_active, created_at
+     FROM daily_habits
+     WHERE student_id = ?
+     ORDER BY order_index ASC, id ASC`
+  )
+    .bind(studentId)
+    .all<DailyHabitRecord>();
+
+  return c.json({ ok: true, habits: results ?? [] });
+});
+
+adminRoutes.post('/students/:id/habits', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  if (!studentId) {
+    return c.json({ ok: false, error: 'Mã học sinh không hợp lệ.' }, 400);
+  }
+
+  const student = await c.env.DB.prepare('SELECT id FROM students WHERE id = ?')
+    .bind(studentId)
+    .first<{ id: number }>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh này.' }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu gửi lên không đúng định dạng.' }, 400);
+  }
+
+  const parsed = habitPayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? 'Thông tin việc mỗi ngày chưa hợp lệ.',
+      },
+      400
+    );
+  }
+
+  const insertRes = await c.env.DB.prepare(
+    `INSERT INTO daily_habits (student_id, title, order_index, is_active)
+     VALUES (?, ?, ?, ?)`
+  )
+    .bind(studentId, parsed.data.title, parsed.data.order_index, parsed.data.is_active)
+    .run();
+
+  const habitId = Number(insertRes.meta.last_row_id);
+  const habit = await c.env.DB.prepare(
+    'SELECT id, student_id, title, order_index, is_active, created_at FROM daily_habits WHERE id = ?'
+  )
+    .bind(habitId)
+    .first<DailyHabitRecord>();
+
+  return c.json({ ok: true, habit }, 201);
+});
+
+adminRoutes.put('/students/:id/habits/:habitId', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  const habitId = parsePositiveIntId(c.req.param('habitId'));
+
+  if (!studentId || !habitId) {
+    return c.json({ ok: false, error: 'Mã học sinh hoặc mã việc mỗi ngày không hợp lệ.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM daily_habits WHERE id = ? AND student_id = ?'
+  )
+    .bind(habitId, studentId)
+    .first<{ id: number }>();
+
+  if (!existing) {
+    return c.json({ ok: false, error: 'Không tìm thấy đầu việc mỗi ngày cần sửa.' }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu gửi lên không đúng định dạng.' }, 400);
+  }
+
+  const parsed = habitPayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? 'Thông tin việc mỗi ngày chưa hợp lệ.',
+      },
+      400
+    );
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE daily_habits
+     SET title = ?, order_index = ?, is_active = ?
+     WHERE id = ? AND student_id = ?`
+  )
+    .bind(parsed.data.title, parsed.data.order_index, parsed.data.is_active, habitId, studentId)
+    .run();
+
+  const habit = await c.env.DB.prepare(
+    'SELECT id, student_id, title, order_index, is_active, created_at FROM daily_habits WHERE id = ?'
+  )
+    .bind(habitId)
+    .first<DailyHabitRecord>();
+
+  return c.json({ ok: true, habit });
+});
+
+adminRoutes.delete('/students/:id/habits/:habitId', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  const habitId = parsePositiveIntId(c.req.param('habitId'));
+
+  if (!studentId || !habitId) {
+    return c.json({ ok: false, error: 'Mã học sinh hoặc mã việc mỗi ngày không hợp lệ.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM daily_habits WHERE id = ? AND student_id = ?'
+  )
+    .bind(habitId, studentId)
+    .first<{ id: number }>();
+
+  if (!existing) {
+    return c.json({ ok: false, error: 'Không tìm thấy đầu việc mỗi ngày cần xóa.' }, 404);
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM daily_habit_logs WHERE habit_id = ?').bind(habitId),
+    c.env.DB.prepare('DELETE FROM daily_habits WHERE id = ? AND student_id = ?').bind(
+      habitId,
+      studentId
+    ),
+  ]);
+
+  return c.json({ ok: true });
+});
+
+// 4.3. AI bóc tách tin nhắn Zalo GVCN kết hợp Thời khóa biểu (chưa lưu DB)
+adminRoutes.post('/notes/parse-ai', async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu gửi lên không đúng định dạng.' }, 400);
+  }
+
+  const parsed = parseNotesAiSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? 'Thông tin bóc tách dặn dò chưa hợp lệ.',
+      },
+      400
+    );
+  }
+
+  const { student_id: studentId, assigned_date: assignedDate, raw_message: rawMessage } = parsed.data;
+
+  const student = await c.env.DB.prepare(
+    'SELECT id, name, grade FROM students WHERE id = ?'
+  )
+    .bind(studentId)
+    .first<PublicStudent>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh được chọn.' }, 404);
+  }
+
+  const timetableRow = await c.env.DB.prepare(
+    'SELECT schedule_json, subject_notes FROM student_timetables WHERE student_id = ?'
+  )
+    .bind(studentId)
+    .first<{ schedule_json: string; subject_notes: string }>();
+
+  const aiResult = await parseTeacherNoteWithLlm(
+    c.env.LLM_GATEWAY,
+    {
+      rawMessage,
+      assignedDate,
+      studentGrade: student.grade,
+      timetable: timetableRow ? safeParseTimetableSchedule(timetableRow.schedule_json) : null,
+      subjectNotes: timetableRow?.subject_notes ?? '',
+    },
+    {
+      gatewaySecret: c.env.GATEWAY_SECRET,
+    }
+  );
+
+  if (!aiResult.ok) {
+    return c.json({ ok: false, error: aiResult.reason }, 502);
+  }
+
+  return c.json({
+    ok: true,
+    assigned_date: assignedDate,
+    items: aiResult.items,
+  });
+});
+
+// 4.4. Lấy danh sách & Lưu hàng loạt đầu việc dặn dò cho 1 học sinh
+adminRoutes.get('/students/:id/notes', async (c) => {
+  const studentId = parsePositiveIntId(c.req.param('id'));
+  if (!studentId) {
+    return c.json({ ok: false, error: 'Mã học sinh không hợp lệ.' }, 400);
+  }
+
+  const student = await c.env.DB.prepare('SELECT id FROM students WHERE id = ?')
+    .bind(studentId)
+    .first<{ id: number }>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh này.' }, 404);
+  }
+
+  const isDoneParam = c.req.query('is_done');
+  const binds: unknown[] = [studentId];
+  let doneClause = '';
+
+  if (isDoneParam === '0' || isDoneParam === '1') {
+    doneClause = 'AND is_done = ?';
+    binds.push(Number(isDoneParam));
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT
+       id, student_id, assigned_date, due_date, subject, category,
+       content, is_done, done_at, created_at, updated_at
+     FROM teacher_notes
+     WHERE student_id = ? ${doneClause}
+     ORDER BY is_done ASC, assigned_date DESC, id DESC
+     LIMIT 200`
+  )
+    .bind(...binds)
+    .all<TeacherNoteRecord>();
+
+  return c.json({
+    ok: true,
+    notes: (results ?? []).map((row) => ({ ...row, is_done: Number(row.is_done ?? 0) })),
+  });
+});
+
+adminRoutes.post('/notes/batch', async (c) => {
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu gửi lên không đúng định dạng.' }, 400);
+  }
+
+  const parsed = batchNotesPayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? 'Danh sách dặn dò chưa hợp lệ.',
+      },
+      400
+    );
+  }
+
+  const { student_id: studentId, assigned_date: defaultAssignedDate, items } = parsed.data;
+
+  const student = await c.env.DB.prepare('SELECT id FROM students WHERE id = ?')
+    .bind(studentId)
+    .first<{ id: number }>();
+
+  if (!student) {
+    return c.json({ ok: false, error: 'Không tìm thấy hồ sơ học sinh được chọn.' }, 404);
+  }
+
+  const statements = items.map((item) =>
+    c.env.DB.prepare(
+      `INSERT INTO teacher_notes (student_id, assigned_date, due_date, subject, category, content)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(
+      studentId,
+      item.assigned_date ?? defaultAssignedDate,
+      item.due_date,
+      item.subject,
+      item.category,
+      item.content
+    )
+  );
+
+  await c.env.DB.batch(statements);
+
+  return c.json(
+    {
+      ok: true,
+      inserted_count: items.length,
+    },
+    201
+  );
+});
+
+// 4.5. Sửa & Xóa từng đầu việc dặn dò
+adminRoutes.put('/notes/:noteId', async (c) => {
+  const noteId = parsePositiveIntId(c.req.param('noteId'));
+  if (!noteId) {
+    return c.json({ ok: false, error: 'Mã đầu việc dặn dò không hợp lệ.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id, assigned_date, due_date, subject, category, content, is_done
+     FROM teacher_notes
+     WHERE id = ?`
+  )
+    .bind(noteId)
+    .first<{
+      id: number;
+      assigned_date: string;
+      due_date: string | null;
+      subject: string | null;
+      category: string;
+      content: string;
+      is_done: number;
+    }>();
+
+  if (!existing) {
+    return c.json({ ok: false, error: 'Không tìm thấy đầu việc dặn dò cần sửa.' }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ ok: false, error: 'Dữ liệu gửi lên không đúng định dạng.' }, 400);
+  }
+
+  const parsed = updateNotePayloadSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      {
+        ok: false,
+        error: parsed.error.issues[0]?.message ?? 'Thông tin cập nhật dặn dò chưa hợp lệ.',
+      },
+      400
+    );
+  }
+
+  const nextAssignedDate = parsed.data.assigned_date ?? existing.assigned_date;
+  const nextDueDate =
+    parsed.data.due_date !== undefined ? parsed.data.due_date : existing.due_date;
+  const nextSubject =
+    parsed.data.subject !== undefined ? parsed.data.subject : existing.subject;
+  const nextCategory = parsed.data.category ?? existing.category;
+  const nextContent = parsed.data.content ?? existing.content;
+  const nextIsDone =
+    parsed.data.is_done !== undefined ? parsed.data.is_done : Number(existing.is_done ?? 0);
+
+  await c.env.DB.prepare(
+    `UPDATE teacher_notes
+     SET assigned_date = ?,
+         due_date = ?,
+         subject = ?,
+         category = ?,
+         content = ?,
+         is_done = ?,
+         done_at = CASE
+           WHEN ? = 1 AND is_done = 0 THEN datetime('now')
+           WHEN ? = 0 THEN NULL
+           ELSE done_at
+         END,
+         updated_at = datetime('now')
+     WHERE id = ?`
+  )
+    .bind(
+      nextAssignedDate,
+      nextDueDate,
+      nextSubject,
+      nextCategory,
+      nextContent,
+      nextIsDone,
+      nextIsDone,
+      nextIsDone,
+      noteId
+    )
+    .run();
+
+  const updated = await c.env.DB.prepare(
+    `SELECT
+       id, student_id, assigned_date, due_date, subject, category,
+       content, is_done, done_at, created_at, updated_at
+     FROM teacher_notes
+     WHERE id = ?`
+  )
+    .bind(noteId)
+    .first<TeacherNoteRecord>();
+
+  return c.json({
+    ok: true,
+    note: updated ? { ...updated, is_done: Number(updated.is_done ?? 0) } : null,
+  });
+});
+
+adminRoutes.delete('/notes/:noteId', async (c) => {
+  const noteId = parsePositiveIntId(c.req.param('noteId'));
+  if (!noteId) {
+    return c.json({ ok: false, error: 'Mã đầu việc dặn dò không hợp lệ.' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare('SELECT id FROM teacher_notes WHERE id = ?')
+    .bind(noteId)
+    .first<{ id: number }>();
+
+  if (!existing) {
+    return c.json({ ok: false, error: 'Không tìm thấy đầu việc dặn dò cần xóa.' }, 404);
+  }
+
+  await c.env.DB.prepare('DELETE FROM teacher_notes WHERE id = ?').bind(noteId).run();
+
+  return c.json({ ok: true });
 });
 
 export default adminRoutes;
