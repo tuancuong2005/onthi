@@ -25,6 +25,7 @@ import {
   getSubjectBadgeClasses,
 } from '../lib/format';
 import { useRouter } from '../lib/router';
+import AdminPlannerTab from '../components/AdminPlannerTab';
 import ExamJsonEditor, { ExamPreviewContent } from '../components/ExamJsonEditor';
 import PinModal from '../components/PinModal';
 
@@ -34,7 +35,7 @@ interface AdminPageProps {
   onAuthChange: (nextIsParent: boolean) => void;
 }
 
-type AdminTab = 'exams' | 'attempts' | 'students';
+type AdminTab = 'exams' | 'attempts' | 'planner' | 'students';
 
 export default function AdminPage({
   isParent,
@@ -414,7 +415,7 @@ export default function AdminPage({
           </div>
         )}
 
-        {/* 3 Tab chính */}
+        {/* 4 Tab chính */}
         <div className="mb-5 flex gap-2 overflow-x-auto pb-1">
           <button
             type="button"
@@ -449,6 +450,21 @@ export default function AdminPage({
                 {pendingAttemptsCount} chờ chấm
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('planner');
+              setEditorMode((prev) => ({ ...prev, open: false }));
+            }}
+            className={`shrink-0 rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
+              activeTab === 'planner'
+                ? 'bg-[#2563EB] text-white shadow-xs'
+                : 'border border-[#E2E8F0] bg-white text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            Dặn dò &amp; TKB
           </button>
 
           <button
@@ -794,7 +810,16 @@ export default function AdminPage({
           </div>
         )}
 
-        {/* TAB 3: HỒ SƠ CÁC CON */}
+        {/* TAB 3: DẶN DÒ & THỜI KHÓA BIỂU */}
+        {activeTab === 'planner' && (
+          <AdminPlannerTab
+            students={students}
+            onToast={showToast}
+            onApiError={handleApiError}
+          />
+        )}
+
+        {/* TAB 4: HỒ SƠ CÁC CON */}
         {activeTab === 'students' && (
           <div className="space-y-4">
             {/* Form thêm hồ sơ mới */}
