@@ -1,7 +1,7 @@
 # REPO MAP — onthi (Auto-generated)
 
-- Updated (UTC): 2026-12-30 01:38:07
-- Commit: `8881438`
+- Updated (UTC): 2026-12-30 09:53:14
+- Commit: `2dca046`
 
 ## 1. Cấu trúc mã nguồn & số dòng (`src/`, `scripts/`)
 ```text
@@ -13,7 +13,7 @@
   224 lines | src/client/components/PinModal.tsx
   376 lines | src/client/components/QuestionCard.tsx
   179 lines | src/client/components/QuestionNavDrawer.tsx
- 1895 lines | src/client/components/StudentPlannerTab.tsx
+ 1898 lines | src/client/components/StudentPlannerTab.tsx
   424 lines | src/client/hooks/useExamDraft.ts
    37 lines | src/client/index.css
   546 lines | src/client/lib/api.ts
@@ -25,7 +25,7 @@
   752 lines | src/client/pages/ExamRunnerPage.tsx
   166 lines | src/client/pages/HomePage.tsx
  1050 lines | src/client/pages/ResultPage.tsx
-  429 lines | src/client/pages/StudentDashboard.tsx
+  430 lines | src/client/pages/StudentDashboard.tsx
   382 lines | src/shared/types.ts
   141 lines | src/worker/db/ensureSchema.ts
    85 lines | src/worker/index.ts
