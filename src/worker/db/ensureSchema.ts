@@ -84,6 +84,7 @@ const SCHEMA_STATEMENTS: string[] = [
     content TEXT NOT NULL,
     is_done INTEGER NOT NULL DEFAULT 0,
     done_at TEXT,
+    created_by TEXT NOT NULL DEFAULT 'parent' CHECK (created_by IN ('parent', 'student')),
     created_at TEXT DEFAULT (datetime('now')),
     updated_at TEXT DEFAULT (datetime('now')),
     FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
@@ -93,8 +94,22 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_teacher_notes_student_date ON teacher_notes(student_id, assigned_date DESC, is_done)`,
 ];
 
+async function ensureTeacherNotesCreatedByColumn(db: D1Database): Promise<void> {
+  const tableInfo = await db
+    .prepare('PRAGMA table_info(teacher_notes)')
+    .all<{ name: string }>();
+
+  const hasCreatedBy = (tableInfo.results ?? []).some((col) => col.name === 'created_by');
+  if (!hasCreatedBy) {
+    await db
+      .prepare("ALTER TABLE teacher_notes ADD COLUMN created_by TEXT NOT NULL DEFAULT 'parent'")
+      .run();
+  }
+}
+
 async function runBootstrap(db: D1Database): Promise<void> {
   await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)));
+  await ensureTeacherNotesCreatedByColumn(db);
 
   const existing = await db
     .prepare('SELECT COUNT(*) AS count FROM students')
