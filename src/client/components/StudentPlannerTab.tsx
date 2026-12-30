@@ -2,11 +2,20 @@ import { useMemo, useState } from 'react';
 import type {
   DailyHabitWithStatus,
   NoteCategory,
+  NoteCreator,
   StudentPlannerResponse,
   TeacherNoteRecord,
   TimetableDayKey,
 } from '../../shared/types';
-import { ApiError, toggleStudentHabit, toggleStudentNote } from '../lib/api';
+import {
+  ApiError,
+  batchCreateStudentNotes,
+  deleteStudentNote,
+  parseStudentNotesAi,
+  toggleStudentHabit,
+  toggleStudentNote,
+  updateStudentNote,
+} from '../lib/api';
 
 interface StudentPlannerTabProps {
   studentId: number;
@@ -20,6 +29,29 @@ interface StudentPlannerTabProps {
 
 type PlannerViewMode = 'today' | 'week';
 type StudentNoteFilter = 'pending' | 'done';
+type StudentAddMode = 'single' | 'bulk' | 'ai';
+
+interface StudentDraftNoteItem {
+  localId: string;
+  content: string;
+  subject: string;
+  category: NoteCategory;
+  due_date: string;
+}
+
+const STUDENT_AI_MAX_CHARS = 2000;
+const STUDENT_BATCH_MAX_ITEMS = 20;
+
+const CREATOR_BADGE: Record<NoteCreator, { label: string; badgeClass: string }> = {
+  student: {
+    label: 'Con tự thêm',
+    badgeClass: 'border-[#5EEAD4] bg-[#F0FDFA] text-[#0F766E]',
+  },
+  parent: {
+    label: 'Phụ huynh thêm',
+    badgeClass: 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569]',
+  },
+};
 
 const WEEK_DAYS: Array<{ key: TimetableDayKey; offset: number; label: string; shortLabel: string }> = [
   { key: '2', offset: 0, label: 'Thứ 2', shortLabel: 'T2' },
@@ -137,6 +169,54 @@ function computePendingCount(
   );
 }
 
+function getVietnamTodayIso(): string {
+  const vnMs = Date.now() + 7 * 60 * 60 * 1000;
+  return new Date(vnMs).toISOString().slice(0, 10);
+}
+
+function makeLocalId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function guessCategoryFromText(text: string): NoteCategory {
+  const lower = text.toLocaleLowerCase('vi');
+  if (
+    /\bkt\b/.test(lower) ||
+    lower.includes('kiểm tra') ||
+    lower.includes('khảo bài') ||
+    lower.includes('thi ') ||
+    lower.includes('trả bài')
+  ) {
+    return 'exam';
+  }
+  if (
+    lower.includes('mang ') ||
+    lower.includes('chuẩn bị') ||
+    lower.includes('đem ') ||
+    lower.includes('dụng cụ') ||
+    lower.includes('đồng phục') ||
+    lower.includes('nộp tiền')
+  ) {
+    return 'bring';
+  }
+  return 'homework';
+}
+
+function splitManualLinesToDrafts(rawText: string): StudentDraftNoteItem[] {
+  return rawText
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*(?:[-*•+–—]|\d+[.)])\s*/, '').trim())
+    .filter((line) => line.length > 0)
+    .slice(0, STUDENT_BATCH_MAX_ITEMS)
+    .map((content) => ({
+      localId: makeLocalId(),
+      content: content.slice(0, 500),
+      subject: '',
+      category: guessCategoryFromText(content),
+      due_date: '',
+    }));
+}
+
 export default function StudentPlannerTab({
   studentId,
   isElementary,
@@ -154,6 +234,45 @@ export default function StudentPlannerTab({
   const [busyHabitId, setBusyHabitId] = useState<number | null>(null);
   const [busyNoteId, setBusyNoteId] = useState<number | null>(null);
   const [actionError, setActionError] = useState('');
+  const [actionSuccess, setActionSuccess] = useState('');
+
+  // === CR_002: Học sinh tự thêm dặn dò (3 chế độ) ===
+  const [showAddPanel, setShowAddPanel] = useState(false);
+  const [addMode, setAddMode] = useState<StudentAddMode>('single');
+  const [assignedDate, setAssignedDate] = useState<string>(
+    () => planner?.today ?? getVietnamTodayIso()
+  );
+  const [singleContent, setSingleContent] = useState('');
+  const [singleSubject, setSingleSubject] = useState('');
+  const [singleCategory, setSingleCategory] = useState<NoteCategory>('homework');
+  const [singleDueDate, setSingleDueDate] = useState('');
+  const [bulkText, setBulkText] = useState('');
+  const [aiText, setAiText] = useState('');
+  const [parsingAi, setParsingAi] = useState(false);
+  const [aiErrorMsg, setAiErrorMsg] = useState('');
+  const [draftItems, setDraftItems] = useState<StudentDraftNoteItem[]>([]);
+  const [savingNotes, setSavingNotes] = useState(false);
+  const [addPanelError, setAddPanelError] = useState('');
+
+  // === CR_002: Sửa & Xóa dặn dò do chính học sinh tạo ===
+  const [editingNote, setEditingNote] = useState<TeacherNoteRecord | null>(null);
+  const [editForm, setEditForm] = useState<{
+    content: string;
+    subject: string;
+    category: NoteCategory;
+    assigned_date: string;
+    due_date: string;
+  }>({
+    content: '',
+    subject: '',
+    category: 'homework',
+    assigned_date: getVietnamTodayIso(),
+    due_date: '',
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [confirmDeleteNote, setConfirmDeleteNote] = useState<TeacherNoteRecord | null>(null);
+  const [deletingNote, setDeletingNote] = useState(false);
 
   // Tự động nhận diện các môn chỉ học 1 ngày/tuần
   const oncePerWeekSubjectKeys = useMemo(() => {
@@ -261,6 +380,281 @@ export default function StudentPlannerTab({
     }
   };
 
+  const openAddPanel = () => {
+    setShowAddPanel((prev) => {
+      const next = !prev;
+      if (next && planner?.today) {
+        setAssignedDate(planner.today);
+      }
+      return next;
+    });
+    setAddPanelError('');
+    setAiErrorMsg('');
+  };
+
+  const handleSaveSingleNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!planner || savingNotes) return;
+    const trimmed = singleContent.trim();
+    if (!trimmed) {
+      setAddPanelError('Con hãy nhập nội dung dặn dò nhé.');
+      return;
+    }
+
+    setSavingNotes(true);
+    setAddPanelError('');
+    setActionSuccess('');
+    try {
+      await batchCreateStudentNotes(studentId, {
+        assigned_date: assignedDate || planner.today,
+        items: [
+          {
+            content: trimmed,
+            subject: singleSubject.trim() || null,
+            category: singleCategory,
+            due_date: singleDueDate.trim() || null,
+          },
+        ],
+      });
+      setSingleContent('');
+      setSingleSubject('');
+      setSingleCategory('homework');
+      setSingleDueDate('');
+      setShowAddPanel(false);
+      setActionSuccess('Đã thêm dặn dò mới vào sổ của con!');
+      await onReloadWeek(planner.week_start);
+    } catch (err) {
+      setAddPanelError(
+        err instanceof ApiError
+          ? err.message
+          : 'Không thể lưu dặn dò lúc này. Con thử bấm lại nhé.'
+      );
+    } finally {
+      setSavingNotes(false);
+    }
+  };
+
+  const handleSplitBulkLines = () => {
+    const parsed = splitManualLinesToDrafts(bulkText);
+    if (parsed.length === 0) {
+      setAddPanelError('Con hãy dán ít nhất 1 dòng dặn dò trước khi tách nhé.');
+      return;
+    }
+    setAddPanelError('');
+    setDraftItems((prev) => [...prev, ...parsed].slice(0, STUDENT_BATCH_MAX_ITEMS));
+    setBulkText('');
+  };
+
+  const handleParseAiNotes = async () => {
+    if (!planner || parsingAi) return;
+    const trimmed = aiText.trim();
+    if (!trimmed) {
+      setAiErrorMsg('Con hãy dán tin nhắn dặn dò trước khi nhờ AI tách việc nhé.');
+      return;
+    }
+    if (trimmed.length > STUDENT_AI_MAX_CHARS) {
+      setAiErrorMsg(`Tin nhắn đang dài quá ${STUDENT_AI_MAX_CHARS.toLocaleString('vi-VN')} ký tự. Con hãy rút gọn bớt nhé.`);
+      return;
+    }
+
+    setParsingAi(true);
+    setAiErrorMsg('');
+    setAddPanelError('');
+    try {
+      const res = await parseStudentNotesAi(studentId, {
+        assigned_date: assignedDate || planner.today,
+        raw_message: trimmed,
+      });
+      const mapped: StudentDraftNoteItem[] = res.items
+        .slice(0, STUDENT_BATCH_MAX_ITEMS)
+        .map((item) => ({
+          localId: makeLocalId(),
+          content: item.content,
+          subject: item.subject ?? '',
+          category: item.category,
+          due_date: item.due_date ?? '',
+        }));
+      setDraftItems(mapped);
+    } catch (err) {
+      setAiErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'AI đang tạm bận. Con có thể bấm "Chuyển sang tách dòng thủ công" để không mất nội dung nhé!'
+      );
+    } finally {
+      setParsingAi(false);
+    }
+  };
+
+  const handleFallbackAiToManual = () => {
+    const source = aiText.trim();
+    setAddMode('bulk');
+    setAiErrorMsg('');
+    setAddPanelError('');
+    if (source) {
+      const parsed = splitManualLinesToDrafts(source);
+      if (parsed.length > 0) {
+        setDraftItems(parsed);
+        setBulkText('');
+      } else {
+        setBulkText(source);
+      }
+    }
+  };
+
+  const handleAddEmptyDraftRow = () => {
+    if (draftItems.length >= STUDENT_BATCH_MAX_ITEMS) {
+      setAddPanelError(`Con chỉ có thể lưu tối đa ${STUDENT_BATCH_MAX_ITEMS} đầu việc mỗi lần.`);
+      return;
+    }
+    setAddPanelError('');
+    setDraftItems((prev) => [
+      ...prev,
+      {
+        localId: makeLocalId(),
+        content: '',
+        subject: '',
+        category: 'homework',
+        due_date: '',
+      },
+    ]);
+  };
+
+  const updateDraftItem = (localId: string, patch: Partial<StudentDraftNoteItem>) => {
+    setDraftItems((prev) =>
+      prev.map((item) => (item.localId === localId ? { ...item, ...patch } : item))
+    );
+  };
+
+  const removeDraftItem = (localId: string) => {
+    setDraftItems((prev) => prev.filter((item) => item.localId !== localId));
+  };
+
+  const handleSaveBatchDrafts = async () => {
+    if (!planner || savingNotes) return;
+    const validItems = draftItems
+      .map((item) => ({
+        content: item.content.trim(),
+        subject: item.subject.trim() || null,
+        category: item.category,
+        due_date: item.due_date.trim() || null,
+      }))
+      .filter((item) => item.content.length > 0)
+      .slice(0, STUDENT_BATCH_MAX_ITEMS);
+
+    if (validItems.length === 0) {
+      setAddPanelError('Con cần có ít nhất 1 đầu việc có nội dung trước khi lưu nhé.');
+      return;
+    }
+
+    setSavingNotes(true);
+    setAddPanelError('');
+    setActionSuccess('');
+    try {
+      const res = await batchCreateStudentNotes(studentId, {
+        assigned_date: assignedDate || planner.today,
+        items: validItems,
+      });
+      setDraftItems([]);
+      setBulkText('');
+      setAiText('');
+      setAiErrorMsg('');
+      setShowAddPanel(false);
+      setActionSuccess(`Đã lưu ${res.inserted_count} đầu việc mới vào sổ của con!`);
+      await onReloadWeek(planner.week_start);
+    } catch (err) {
+      setAddPanelError(
+        err instanceof ApiError
+          ? err.message
+          : 'Không thể lưu danh sách dặn dò lúc này. Con thử lại nhé.'
+      );
+    } finally {
+      setSavingNotes(false);
+    }
+  };
+
+  const openEditModal = (note: TeacherNoteRecord) => {
+    if (note.created_by !== 'student') return;
+    setEditingNote(note);
+    setEditForm({
+      content: note.content,
+      subject: note.subject ?? '',
+      category: note.category,
+      assigned_date: note.assigned_date,
+      due_date: note.due_date ?? '',
+    });
+    setEditError('');
+  };
+
+  const handleSaveEditModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!planner || !editingNote || savingEdit) return;
+    const trimmed = editForm.content.trim();
+    if (!trimmed) {
+      setEditError('Nội dung dặn dò không được để trống.');
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError('');
+    setActionSuccess('');
+    try {
+      const res = await updateStudentNote(studentId, editingNote.id, {
+        content: trimmed,
+        subject: editForm.subject.trim() || null,
+        category: editForm.category,
+        assigned_date: editForm.assigned_date,
+        due_date: editForm.due_date.trim() || null,
+      });
+      if (res.note) {
+        const nextNotes = planner.notes.map((n) => (n.id === editingNote.id ? res.note! : n));
+        onPlannerChange({
+          ...planner,
+          notes: nextNotes,
+          pending_count: computePendingCount(planner.habits, nextNotes),
+        });
+      }
+      setEditingNote(null);
+      setActionSuccess('Đã cập nhật dặn dò của con.');
+    } catch (err) {
+      setEditError(
+        err instanceof ApiError
+          ? err.message
+          : 'Không thể cập nhật dặn dò lúc này.'
+      );
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleConfirmDeleteNote = async () => {
+    if (!planner || !confirmDeleteNote || deletingNote) return;
+    setDeletingNote(true);
+    setActionError('');
+    setActionSuccess('');
+    try {
+      await deleteStudentNote(studentId, confirmDeleteNote.id);
+      const removedId = confirmDeleteNote.id;
+      const nextNotes = planner.notes.filter((n) => n.id !== removedId);
+      onPlannerChange({
+        ...planner,
+        notes: nextNotes,
+        pending_count: computePendingCount(planner.habits, nextNotes),
+      });
+      setConfirmDeleteNote(null);
+      setActionSuccess('Đã xóa đầu việc dặn dò.');
+    } catch (err) {
+      setConfirmDeleteNote(null);
+      setActionError(
+        err instanceof ApiError
+          ? err.message
+          : 'Không thể xóa đầu việc dặn dò này.'
+      );
+    } finally {
+      setDeletingNote(false);
+    }
+  };
+
   if (loading && !planner) {
     return (
       <div className="mt-5 space-y-4">
@@ -298,81 +692,127 @@ export default function StudentPlannerTab({
   const completedHabitsCount = planner.habits.filter((h) => h.completed_today).length;
 
   const touchButtonHeight = isElementary ? 'min-h-14' : 'min-h-12';
+  const inputHeightClass = isElementary ? 'h-14 text-base' : 'h-12 text-sm';
   const bodyTextSize = isElementary ? 'text-lg' : 'text-base';
   const headingTextSize = isElementary ? 'text-xl' : 'text-lg';
 
   const renderNoteChecklistItem = (note: TeacherNoteRecord, compact = false) => {
     const style = CATEGORY_STYLE[note.category] ?? CATEGORY_STYLE.other;
+    const creator = note.created_by === 'student' ? 'student' : 'parent';
+    const creatorMeta = CREATOR_BADGE[creator];
     const isDone = note.is_done === 1;
     const isBusy = busyNoteId === note.id;
+    const canStudentManage = creator === 'student';
 
     return (
-      <button
+      <div
         key={note.id}
-        type="button"
-        onClick={() => void handleToggleNote(note)}
-        disabled={isBusy}
-        className={`flex w-full items-start gap-3 rounded-2xl border border-[#E2E8F0] text-left transition active:scale-[0.99] disabled:opacity-60 ${
-          style.borderClass
-        } ${touchButtonHeight} ${compact ? 'p-3' : 'p-4'} ${
+        className={`rounded-2xl border border-[#E2E8F0] transition ${style.borderClass} ${
           isDone
             ? 'bg-[#F8FAFC] opacity-75'
             : note.category === 'exam'
-              ? 'bg-[#FFF5F5] hover:bg-[#FEE2E2]/60'
-              : 'bg-white hover:bg-[#F8FAFC]'
+              ? 'bg-[#FFF5F5]'
+              : 'bg-white'
         }`}
       >
-        <span
-          aria-hidden="true"
-          className={`mt-0.5 flex shrink-0 items-center justify-center rounded-lg border-2 font-bold transition ${
-            isElementary ? 'h-7 w-7 text-base' : 'h-6 w-6 text-sm'
+        <button
+          type="button"
+          onClick={() => void handleToggleNote(note)}
+          disabled={isBusy}
+          className={`flex w-full items-start gap-3 rounded-2xl text-left transition active:scale-[0.99] disabled:opacity-60 ${touchButtonHeight} ${
+            compact ? 'p-3' : 'p-4'
           } ${
             isDone
-              ? 'border-[#16A34A] bg-[#16A34A] text-white'
-              : 'border-[#94A3B8] bg-white text-transparent'
+              ? ''
+              : note.category === 'exam'
+                ? 'hover:bg-[#FEE2E2]/60'
+                : 'hover:bg-[#F8FAFC]'
           }`}
         >
-          ✓
-        </span>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-bold ${style.badgeClass}`}
-            >
-              {style.label}
-            </span>
-            {note.subject && (
-              <span className="inline-flex rounded-full bg-[#F1F5F9] px-2 py-0.5 text-xs font-semibold text-[#334155]">
-                {note.subject}
-              </span>
-            )}
-          </div>
-
-          <p
-            className={`mt-1.5 font-semibold leading-snug ${
-              compact ? (isElementary ? 'text-base' : 'text-sm') : bodyTextSize
-            } ${isDone ? 'text-[#64748B] line-through' : 'text-[#0F172A]'}`}
+          <span
+            aria-hidden="true"
+            className={`mt-0.5 flex shrink-0 items-center justify-center rounded-lg border-2 font-bold transition ${
+              isElementary ? 'h-7 w-7 text-base' : 'h-6 w-6 text-sm'
+            } ${
+              isDone
+                ? 'border-[#16A34A] bg-[#16A34A] text-white'
+                : 'border-[#94A3B8] bg-white text-transparent'
+            }`}
           >
-            {note.content}
-          </p>
+            ✓
+          </span>
 
-          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-[#64748B]">
-            <span>Cô dặn: {formatDateShort(note.assigned_date)}</span>
-            {note.due_date && (
-              <span className="font-bold text-[#B91C1C]">
-                Hạn / KT: {formatDateViFull(note.due_date)}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span
+                className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-bold ${style.badgeClass}`}
+              >
+                {style.label}
               </span>
-            )}
+              {note.subject && (
+                <span className="inline-flex rounded-full bg-[#F1F5F9] px-2 py-0.5 text-xs font-semibold text-[#334155]">
+                  {note.subject}
+                </span>
+              )}
+              <span
+                className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-bold ${creatorMeta.badgeClass}`}
+              >
+                {creatorMeta.label}
+              </span>
+            </div>
+
+            <p
+              className={`mt-1.5 font-semibold leading-snug ${
+                compact ? (isElementary ? 'text-base' : 'text-sm') : bodyTextSize
+              } ${isDone ? 'text-[#64748B] line-through' : 'text-[#0F172A]'}`}
+            >
+              {note.content}
+            </p>
+
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-[#64748B]">
+              <span>Ngày dặn: {formatDateShort(note.assigned_date)}</span>
+              {note.due_date && (
+                <span className="font-bold text-[#B91C1C]">
+                  Hạn / KT: {formatDateViFull(note.due_date)}
+                </span>
+              )}
+            </div>
           </div>
-        </div>
-      </button>
+        </button>
+
+        {canStudentManage && (
+          <div
+            className={`flex items-center justify-end gap-2 border-t border-[#F1F5F9] ${
+              compact ? 'px-3 py-2' : 'px-4 py-2.5'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => openEditModal(note)}
+              className={`rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3.5 font-bold text-[#1D4ED8] hover:bg-[#DBEAFE] ${
+                isElementary ? 'min-h-14 text-base' : 'min-h-12 text-xs sm:text-sm'
+              }`}
+            >
+              Sửa
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteNote(note)}
+              className={`rounded-xl border border-[#FCA5A5] bg-white px-3.5 font-bold text-[#DC2626] hover:bg-[#FEE2E2] ${
+                isElementary ? 'min-h-14 text-base' : 'min-h-12 text-xs sm:text-sm'
+              }`}
+            >
+              Xóa
+            </button>
+          </div>
+        )}
+      </div>
     );
   };
 
   return (
     <div className="mt-5 space-y-5">
-      {/* Thanh chuyển 2 góc nhìn: Hôm nay & Sắp tới | Xem theo tuần */}
+      {/* Thanh chuyển 2 góc nhìn + Nút "+ Thêm dặn dò" */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E2E8F0] bg-white p-1.5 shadow-2xs sm:w-auto">
           <button
@@ -403,8 +843,23 @@ export default function StudentPlannerTab({
           </button>
         </div>
 
-        <div className="text-sm font-semibold text-[#475569]">
-          Hôm nay: <span className="text-[#0F172A]">{formatDateViFull(planner.today)}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+          <div className="text-sm font-semibold text-[#475569]">
+            Hôm nay: <span className="text-[#0F172A]">{formatDateViFull(planner.today)}</span>
+          </div>
+          <button
+            type="button"
+            onClick={openAddPanel}
+            className={`rounded-xl px-4 font-bold shadow-xs transition ${
+              isElementary ? 'h-14 text-base' : 'h-12 text-sm sm:text-base'
+            } ${
+              showAddPanel
+                ? 'border border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
+                : 'bg-[#0F766E] text-white hover:bg-[#115E59]'
+            }`}
+          >
+            {showAddPanel ? 'Đóng khung thêm' : '+ Thêm dặn dò'}
+          </button>
         </div>
       </div>
 
@@ -412,6 +867,419 @@ export default function StudentPlannerTab({
         <div className="rounded-xl border border-[#FCA5A5] bg-[#FEE2E2] px-4 py-3 text-sm font-medium text-[#DC2626]">
           {actionError}
         </div>
+      )}
+
+      {actionSuccess && (
+        <div className="rounded-xl border border-[#86EFAC] bg-[#F0FDF4] px-4 py-3 text-sm font-semibold text-[#15803D]">
+          {actionSuccess}
+        </div>
+      )}
+
+      {/* CR_002: Khu vực Học sinh tự thêm dặn dò (thu gọn mặc định, gắn cứng studentId) */}
+      {showAddPanel && (
+        <section className="rounded-2xl border-2 border-[#99F6E4] bg-white p-4 shadow-sm sm:p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className={`font-bold text-[#0F172A] ${headingTextSize}`}>
+                ✍️ Tự thêm dặn dò mới
+              </h2>
+              <p className="mt-0.5 text-xs text-[#64748B]">
+                Các mục con thêm sẽ có nhãn <strong>Con tự thêm</strong> và con có thể tự sửa hoặc xóa.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="student-note-assigned-date"
+                className="shrink-0 text-xs font-semibold text-[#475569]"
+              >
+                Ngày dặn:
+              </label>
+              <input
+                id="student-note-assigned-date"
+                type="date"
+                value={assignedDate}
+                onChange={(e) => setAssignedDate(e.target.value)}
+                className={`rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] focus:border-[#0F766E] focus:outline-none ${inputHeightClass}`}
+              />
+            </div>
+          </div>
+
+          {/* 3 chế độ nhập liệu */}
+          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => {
+                setAddMode('single');
+                setAddPanelError('');
+              }}
+              className={`rounded-xl px-3 font-bold transition ${touchButtonHeight} ${
+                isElementary ? 'text-base' : 'text-sm'
+              } ${
+                addMode === 'single'
+                  ? 'bg-[#0F766E] text-white'
+                  : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              📝 Nhập tay từng việc
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddMode('bulk');
+                setAddPanelError('');
+              }}
+              className={`rounded-xl px-3 font-bold transition ${touchButtonHeight} ${
+                isElementary ? 'text-base' : 'text-sm'
+              } ${
+                addMode === 'bulk'
+                  ? 'bg-[#0F766E] text-white'
+                  : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              📋 Dán nhiều dòng
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddMode('ai');
+                setAddPanelError('');
+              }}
+              className={`rounded-xl px-3 font-bold transition ${touchButtonHeight} ${
+                isElementary ? 'text-base' : 'text-sm'
+              } ${
+                addMode === 'ai'
+                  ? 'bg-[#0F766E] text-white'
+                  : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              ✨ Nhờ AI tách tin nhắn
+            </button>
+          </div>
+
+          {addPanelError && (
+            <div className="mt-3 rounded-xl border border-[#FCA5A5] bg-[#FEE2E2] px-3.5 py-2.5 text-sm font-medium text-[#DC2626]">
+              {addPanelError}
+            </div>
+          )}
+
+          {/* Chế độ 1: Nhập tay từng đầu việc */}
+          {addMode === 'single' && (
+            <form onSubmit={(e) => void handleSaveSingleNote(e)} className="mt-4 space-y-3">
+              <div>
+                <label
+                  htmlFor="student-single-content"
+                  className="block text-xs font-semibold text-[#475569]"
+                >
+                  Nội dung dặn dò *
+                </label>
+                <input
+                  id="student-single-content"
+                  type="text"
+                  value={singleContent}
+                  onChange={(e) => setSingleContent(e.target.value)}
+                  maxLength={500}
+                  placeholder="VD: Làm bài tập Toán trang 25, học thuộc bài thơ..."
+                  className={`mt-1 w-full rounded-xl border border-[#CBD5E1] px-3.5 text-[#0F172A] focus:border-[#0F766E] focus:outline-none ${inputHeightClass}`}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="student-single-category"
+                    className="block text-xs font-semibold text-[#475569]"
+                  >
+                    Phân loại
+                  </label>
+                  <select
+                    id="student-single-category"
+                    value={singleCategory}
+                    onChange={(e) => setSingleCategory(e.target.value as NoteCategory)}
+                    className={`mt-1 w-full rounded-xl border border-[#CBD5E1] bg-white px-3 text-[#0F172A] ${inputHeightClass}`}
+                  >
+                    <option value="homework">🔵 Bài tập / Ôn bài</option>
+                    <option value="exam">🔴 Kiểm tra / Khảo bài</option>
+                    <option value="bring">🟣 Chuẩn bị / Mang đồ dùng</option>
+                    <option value="other">⚪ Thông báo khác</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="student-single-subject"
+                    className="block text-xs font-semibold text-[#475569]"
+                  >
+                    Môn học (tùy chọn)
+                  </label>
+                  <input
+                    id="student-single-subject"
+                    type="text"
+                    value={singleSubject}
+                    onChange={(e) => setSingleSubject(e.target.value)}
+                    maxLength={60}
+                    placeholder="VD: Toán, Văn, KHTN..."
+                    className={`mt-1 w-full rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] focus:border-[#0F766E] focus:outline-none ${inputHeightClass}`}
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="student-single-due"
+                    className="block text-xs font-semibold text-[#475569]"
+                  >
+                    Ngày hạn / Kiểm tra (tùy chọn)
+                  </label>
+                  <input
+                    id="student-single-due"
+                    type="date"
+                    value={singleDueDate}
+                    onChange={(e) => setSingleDueDate(e.target.value)}
+                    className={`mt-1 w-full rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] focus:border-[#0F766E] focus:outline-none ${inputHeightClass}`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingNotes || singleContent.trim().length === 0}
+                  className={`rounded-xl bg-[#16A34A] px-6 font-bold text-white shadow-xs hover:bg-[#15803D] disabled:cursor-not-allowed disabled:opacity-50 ${touchButtonHeight} ${
+                    isElementary ? 'text-base' : 'text-sm'
+                  }`}
+                >
+                  {savingNotes ? 'Đang lưu...' : 'Lưu dặn dò'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Chế độ 2: Dán nhiều dòng tách nhanh */}
+          {addMode === 'bulk' && (
+            <div className="mt-4 space-y-3">
+              <textarea
+                value={bulkText}
+                onChange={(e) => setBulkText(e.target.value)}
+                rows={4}
+                placeholder={
+                  'Dán nhiều dòng vào đây (mỗi dòng là 1 việc, tối đa 20 việc):\n- Làm bài tập Toán trang 30\n- Thứ 2 kiểm tra LSĐL\n- Mang compa và thước kẻ'
+                }
+                className={`w-full rounded-xl border border-[#CBD5E1] p-3 text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none ${
+                  isElementary ? 'text-base' : 'text-sm'
+                }`}
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleSplitBulkLines}
+                  disabled={bulkText.trim().length === 0}
+                  className={`rounded-xl bg-[#2563EB] px-4 font-bold text-white hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:bg-[#93C5FD] ${touchButtonHeight} ${
+                    isElementary ? 'text-base' : 'text-sm'
+                  }`}
+                >
+                  Tách thành checklist
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddEmptyDraftRow}
+                  className={`rounded-xl border border-[#CBD5E1] bg-white px-4 font-bold text-[#334155] hover:bg-[#F8FAFC] ${touchButtonHeight} ${
+                    isElementary ? 'text-base' : 'text-sm'
+                  }`}
+                >
+                  + Thêm 1 dòng trống
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Chế độ 3: Dán tin nhắn nhờ AI bóc tách */}
+          {addMode === 'ai' && (
+            <div className="mt-4 space-y-3">
+              <textarea
+                value={aiText}
+                onChange={(e) => setAiText(e.target.value)}
+                rows={5}
+                maxLength={STUDENT_AI_MAX_CHARS}
+                placeholder={
+                  'Dán tin nhắn dặn dò của cô giáo vào đây để AI tách sẵn việc và tính ngày hạn theo Thời khóa biểu của con...'
+                }
+                className={`w-full rounded-xl border border-[#CBD5E1] p-3 text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#0F766E] focus:outline-none ${
+                  isElementary ? 'text-base' : 'text-sm'
+                }`}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span
+                  className={
+                    aiText.length > STUDENT_AI_MAX_CHARS
+                      ? 'font-bold text-[#DC2626]'
+                      : 'text-[#64748B]'
+                  }
+                >
+                  {aiText.length.toLocaleString('vi-VN')}/{STUDENT_AI_MAX_CHARS.toLocaleString('vi-VN')} ký tự
+                </span>
+                <span className="text-[#64748B]">
+                  AI tự đối chiếu Thời khóa biểu của con (tối đa 15 giây).
+                </span>
+              </div>
+
+              {aiErrorMsg && (
+                <div className="rounded-xl border border-[#FCD34D] bg-[#FEFCE8] p-3 text-sm text-[#854D0E]">
+                  <p className="font-medium">{aiErrorMsg}</p>
+                  <button
+                    type="button"
+                    onClick={handleFallbackAiToManual}
+                    className={`mt-2 rounded-xl border border-[#F59E0B] bg-white px-4 font-bold text-[#B45309] hover:bg-[#FEF3C7] ${
+                      isElementary ? 'min-h-14 text-base' : 'min-h-12 text-xs sm:text-sm'
+                    }`}
+                  >
+                    Chuyển sang tách dòng thủ công (giữ nguyên nội dung)
+                  </button>
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => void handleParseAiNotes()}
+                  disabled={
+                    parsingAi ||
+                    aiText.trim().length === 0 ||
+                    aiText.trim().length > STUDENT_AI_MAX_CHARS
+                  }
+                  className={`rounded-xl bg-[#2563EB] px-5 font-bold text-white shadow-xs hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:bg-[#93C5FD] ${touchButtonHeight} ${
+                    isElementary ? 'text-base' : 'text-sm'
+                  }`}
+                >
+                  {parsingAi ? '✨ AI đang tách việc...' : '✨ Nhờ AI tách việc'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Danh sách xem trước cho chế độ Dán nhiều dòng & AI */}
+          {addMode !== 'single' && draftItems.length > 0 && (
+            <div className="mt-5 rounded-2xl border border-[#BFDBFE] bg-[#F8FAFC] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[#0F172A]">
+                    Xem trước &amp; Chỉnh sửa ({draftItems.length}/{STUDENT_BATCH_MAX_ITEMS} việc)
+                  </h3>
+                  <p className="text-xs text-[#475569]">
+                    Con kiểm tra lại nội dung, phân loại và ngày hạn rồi bấm Lưu tất cả nhé.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddEmptyDraftRow}
+                  disabled={draftItems.length >= STUDENT_BATCH_MAX_ITEMS}
+                  className={`rounded-xl border border-[#CBD5E1] bg-white px-3 font-bold text-[#334155] hover:bg-[#F1F5F9] disabled:opacity-50 ${
+                    isElementary ? 'min-h-12 text-sm' : 'min-h-10 text-xs'
+                  }`}
+                >
+                  + Thêm dòng
+                </button>
+              </div>
+
+              <div className="mt-3 space-y-2.5">
+                {draftItems.map((item, idx) => (
+                  <div
+                    key={item.localId}
+                    className={`rounded-xl border border-[#E2E8F0] bg-white p-3 ${CATEGORY_STYLE[item.category].borderClass}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className="mt-2.5 shrink-0 text-xs font-bold text-[#64748B]">
+                        #{idx + 1}
+                      </span>
+                      <div className="flex-1 space-y-2">
+                        <input
+                          type="text"
+                          value={item.content}
+                          onChange={(e) =>
+                            updateDraftItem(item.localId, { content: e.target.value })
+                          }
+                          maxLength={500}
+                          placeholder="Nội dung dặn dò..."
+                          className={`w-full rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] focus:border-[#2563EB] focus:outline-none ${inputHeightClass}`}
+                        />
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <select
+                            value={item.category}
+                            onChange={(e) =>
+                              updateDraftItem(item.localId, {
+                                category: e.target.value as NoteCategory,
+                              })
+                            }
+                            className={`rounded-xl border border-[#CBD5E1] bg-white px-2.5 text-[#0F172A] ${inputHeightClass}`}
+                          >
+                            <option value="exam">🔴 Kiểm tra / Khảo bài</option>
+                            <option value="homework">🔵 Bài tập / Ôn bài</option>
+                            <option value="bring">🟣 Chuẩn bị / Mang đồ dùng</option>
+                            <option value="other">⚪ Thông báo khác</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={item.subject}
+                            onChange={(e) =>
+                              updateDraftItem(item.localId, { subject: e.target.value })
+                            }
+                            maxLength={60}
+                            placeholder="Môn học"
+                            className={`rounded-xl border border-[#CBD5E1] px-2.5 text-[#0F172A] ${inputHeightClass}`}
+                          />
+                          <input
+                            type="date"
+                            value={item.due_date}
+                            onChange={(e) =>
+                              updateDraftItem(item.localId, { due_date: e.target.value })
+                            }
+                            aria-label="Ngày hạn hoàn thành"
+                            className={`rounded-xl border border-[#CBD5E1] px-2.5 text-[#0F172A] ${inputHeightClass}`}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeDraftItem(item.localId)}
+                        title="Bỏ dòng này"
+                        className={`flex shrink-0 items-center justify-center rounded-xl text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626] ${
+                          isElementary ? 'h-14 w-14 text-lg' : 'h-12 w-12 text-base'
+                        }`}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDraftItems([])}
+                  disabled={savingNotes}
+                  className={`rounded-xl border border-[#E2E8F0] bg-white px-4 font-semibold text-[#475569] hover:bg-[#F8FAFC] ${touchButtonHeight} ${
+                    isElementary ? 'text-base' : 'text-sm'
+                  }`}
+                >
+                  Xóa nháp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveBatchDrafts()}
+                  disabled={savingNotes}
+                  className={`rounded-xl bg-[#16A34A] px-5 font-bold text-white shadow-xs hover:bg-[#15803D] disabled:opacity-50 ${touchButtonHeight} ${
+                    isElementary ? 'text-base' : 'text-sm'
+                  }`}
+                >
+                  {savingNotes
+                    ? 'Đang lưu...'
+                    : `Lưu tất cả (${draftItems.filter((i) => i.content.trim().length > 0).length} việc)`}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       )}
 
       {/* ================================================= */}
@@ -846,6 +1714,179 @@ export default function StudentPlannerTab({
                 {planner.timetable.subject_notes}
               </p>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Sửa dặn dò do học sinh tự thêm */}
+      {editingNote && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleSaveEditModal(e)}
+            className="w-full max-w-lg rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-xl"
+          >
+            <h2 className={`font-bold text-[#0F172A] ${headingTextSize}`}>
+              Sửa dặn dò của con
+            </h2>
+
+            {editError && (
+              <div className="mt-3 rounded-xl border border-[#FCA5A5] bg-[#FEE2E2] px-3.5 py-2 text-sm font-medium text-[#DC2626]">
+                {editError}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-[#475569]">
+                  Nội dung dặn dò *
+                </label>
+                <input
+                  type="text"
+                  value={editForm.content}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, content: e.target.value }))
+                  }
+                  maxLength={500}
+                  className={`mt-1 w-full rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] focus:border-[#2563EB] focus:outline-none ${inputHeightClass}`}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#475569]">
+                    Phân loại
+                  </label>
+                  <select
+                    value={editForm.category}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({
+                        ...prev,
+                        category: e.target.value as NoteCategory,
+                      }))
+                    }
+                    className={`mt-1 w-full rounded-xl border border-[#CBD5E1] bg-white px-3 text-[#0F172A] ${inputHeightClass}`}
+                  >
+                    <option value="homework">🔵 Bài tập / Ôn bài</option>
+                    <option value="exam">🔴 Kiểm tra / Khảo bài</option>
+                    <option value="bring">🟣 Chuẩn bị / Mang đồ dùng</option>
+                    <option value="other">⚪ Thông báo khác</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#475569]">
+                    Môn học
+                  </label>
+                  <input
+                    type="text"
+                    value={editForm.subject}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, subject: e.target.value }))
+                    }
+                    maxLength={60}
+                    placeholder="VD: Toán, Văn..."
+                    className={`mt-1 w-full rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] ${inputHeightClass}`}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#475569]">
+                    Ngày dặn
+                  </label>
+                  <input
+                    type="date"
+                    value={editForm.assigned_date}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, assigned_date: e.target.value }))
+                    }
+                    className={`mt-1 w-full rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] ${inputHeightClass}`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#475569]">
+                    Ngày hạn / Kiểm tra
+                  </label>
+                  <input
+                    type="date"
+                    value={editForm.due_date}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, due_date: e.target.value }))
+                    }
+                    className={`mt-1 w-full rounded-xl border border-[#CBD5E1] px-3 text-[#0F172A] ${inputHeightClass}`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingNote(null)}
+                disabled={savingEdit}
+                className={`rounded-xl border border-[#E2E8F0] bg-white px-4 font-semibold text-[#475569] ${touchButtonHeight} ${
+                  isElementary ? 'text-base' : 'text-sm'
+                }`}
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit || editForm.content.trim().length === 0}
+                className={`rounded-xl bg-[#16A34A] px-5 font-bold text-white hover:bg-[#15803D] disabled:opacity-50 ${touchButtonHeight} ${
+                  isElementary ? 'text-base' : 'text-sm'
+                }`}
+              >
+                {savingEdit ? 'Đang lưu...' : 'Lưu thay đổi'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal xác nhận xóa dặn dò do học sinh tự thêm */}
+      {confirmDeleteNote && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-xl">
+            <h2 className={`font-bold text-[#0F172A] ${headingTextSize}`}>
+              Xóa dặn dò này?
+            </h2>
+            <p className={`mt-2 text-[#475569] ${isElementary ? 'text-base' : 'text-sm'}`}>
+              Con có chắc muốn xóa{' '}
+              <strong className="text-[#0F172A]">&quot;{confirmDeleteNote.content}&quot;</strong>{' '}
+              không?
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteNote(null)}
+                disabled={deletingNote}
+                className={`rounded-xl border border-[#E2E8F0] bg-white px-4 font-semibold text-[#475569] ${touchButtonHeight} ${
+                  isElementary ? 'text-base' : 'text-sm'
+                }`}
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteNote()}
+                disabled={deletingNote}
+                className={`rounded-xl bg-[#DC2626] px-4 font-bold text-white hover:bg-[#B91C1C] disabled:opacity-50 ${touchButtonHeight} ${
+                  isElementary ? 'text-base' : 'text-sm'
+                }`}
+              >
+                {deletingNote ? 'Đang xóa...' : 'Xóa luôn'}
+              </button>
+            </div>
           </div>
         </div>
       )}

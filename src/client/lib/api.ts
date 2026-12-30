@@ -12,6 +12,12 @@ import type {
   PublicStudent,
   StudentAttemptSummary,
   StudentExamSummary,
+  StudentNoteMutationResponse,
+  StudentNotesBatchRequest,
+  StudentNotesBatchResponse,
+  StudentNotesParseAiRequest,
+  StudentNotesParseAiResponse,
+  StudentNoteUpdateRequest,
   StudentPlannerResponse,
   StudentRecord,
   StudentTimetable,
@@ -73,9 +79,15 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     const fallbackMessage =
       response.status === 401
         ? 'Phiên đăng nhập Phụ huynh đã hết hạn. Vui lòng nhập lại mã PIN.'
-        : response.status === 404
-          ? 'Không tìm thấy nội dung yêu cầu.'
-          : 'Hệ thống đang tạm bận, vui lòng thử lại sau ít phút.';
+        : response.status === 403
+          ? 'Đầu việc này do Phụ huynh tạo nên con không thể sửa hoặc xóa.'
+          : response.status === 404
+            ? 'Không tìm thấy nội dung yêu cầu.'
+            : response.status === 429
+              ? 'Con thao tác hơi nhanh, đợi vài giây rồi thử lại hoặc dùng tách dòng thủ công nhé!'
+              : response.status === 502 || response.status === 504
+                ? 'AI đang tạm bận hoặc phản hồi chậm. Con có thể thử lại sau hoặc chuyển sang tách dòng thủ công.'
+                : 'Hệ thống đang tạm bận, vui lòng thử lại sau ít phút.';
 
     throw new ApiError(body.error ?? fallbackMessage, response.status, body.errors);
   }
@@ -338,6 +350,55 @@ export async function toggleStudentNote(
   return requestJson(`/api/students/${studentId}/notes/${noteId}/toggle`, {
     method: 'PATCH',
     body: JSON.stringify(isDone === undefined ? {} : { is_done: isDone }),
+  });
+}
+
+export async function parseStudentNotesAi(
+  studentId: number,
+  payload: StudentNotesParseAiRequest
+): Promise<StudentNotesParseAiResponse> {
+  return requestJson<StudentNotesParseAiResponse>(
+    `/api/students/${studentId}/notes/parse-ai`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function batchCreateStudentNotes(
+  studentId: number,
+  payload: StudentNotesBatchRequest
+): Promise<StudentNotesBatchResponse> {
+  return requestJson<StudentNotesBatchResponse>(
+    `/api/students/${studentId}/notes/batch`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function updateStudentNote(
+  studentId: number,
+  noteId: number,
+  payload: StudentNoteUpdateRequest
+): Promise<StudentNoteMutationResponse> {
+  return requestJson<StudentNoteMutationResponse>(
+    `/api/students/${studentId}/notes/${noteId}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function deleteStudentNote(
+  studentId: number,
+  noteId: number
+): Promise<{ ok: true }> {
+  return requestJson<{ ok: true }>(`/api/students/${studentId}/notes/${noteId}`, {
+    method: 'DELETE',
   });
 }
 

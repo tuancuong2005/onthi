@@ -1060,6 +1060,15 @@ export default function AdminPlannerTab({
                                       Chưa xong
                                     </span>
                                   )}
+                                  {note.created_by === 'student' ? (
+                                    <span className="inline-flex rounded-full border border-[#5EEAD4] bg-[#F0FDFA] px-2 py-0.5 text-[11px] font-semibold text-[#0F766E]">
+                                      Con tự thêm
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex rounded-full border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-semibold text-[#475569]">
+                                      Phụ huynh thêm
+                                    </span>
+                                  )}
                                 </div>
 
                                 <p
