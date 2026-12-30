@@ -32,7 +32,7 @@ type DashboardTab = 'exams' | 'planner' | 'history';
 
 export default function StudentDashboard({ studentId }: StudentDashboardProps) {
   const { navigate } = useRouter();
-  const [activeTab, setActiveTab] = useState<DashboardTab>('exams');
+  const [activeTab, setActiveTab] = useState<DashboardTab>('planner');
   const [selectedSubject, setSelectedSubject] = useState<string>('ALL');
 
   const [student, setStudent] = useState<PublicStudent | null>(null);
@@ -88,6 +88,7 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
   }, [studentId]);
 
   useEffect(() => {
+    setActiveTab('planner');
     setSelectedSubject('ALL');
     setPlanner(null);
     void loadData();
@@ -142,23 +143,8 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
       </header>
 
       <main className="mx-auto max-w-5xl px-4 pt-5 sm:px-6">
-        {/* 3 Tab chính to rõ: Bài cần làm | Dặn dò | Lịch sử làm bài */}
+        {/* 3 Tab chính to rõ: Dặn dò | Bài cần làm | Lịch sử làm bài */}
         <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-[#E2E8F0] bg-white p-1.5 shadow-2xs sm:max-w-2xl sm:gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('exams')}
-            className={`flex items-center justify-center gap-1 rounded-xl px-2 font-bold transition ${
-              isElementary ? 'h-14 text-base' : 'h-12 text-sm sm:text-base'
-            } ${
-              activeTab === 'exams'
-                ? 'bg-[#2563EB] text-white shadow-xs'
-                : 'text-[#475569] hover:text-[#0F172A]'
-            }`}
-          >
-            <span className="truncate">Bài cần làm</span>
-            <span className="hidden sm:inline">({exams.length})</span>
-          </button>
-
           <button
             type="button"
             onClick={() => setActiveTab('planner')}
@@ -183,6 +169,21 @@ export default function StudentDashboard({ studentId }: StudentDashboardProps) {
                 {planner.pending_count}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('exams')}
+            className={`flex items-center justify-center gap-1 rounded-xl px-2 font-bold transition ${
+              isElementary ? 'h-14 text-base' : 'h-12 text-sm sm:text-base'
+            } ${
+              activeTab === 'exams'
+                ? 'bg-[#2563EB] text-white shadow-xs'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            <span className="truncate">Bài cần làm</span>
+            <span className="hidden sm:inline">({exams.length})</span>
           </button>
 
           <button
