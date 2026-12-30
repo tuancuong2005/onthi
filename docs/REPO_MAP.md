@@ -1,7 +1,7 @@
 # REPO MAP — onthi (Auto-generated)
 
-- Updated (UTC): 2026-12-29 15:12:24
-- Commit: `37fa7a4`
+- Updated (UTC): 2026-12-30 01:09:25
+- Commit: `03eda45`
 
 ## 1. Cấu trúc mã nguồn & số dòng (`src/`, `scripts/`)
 ```text
@@ -43,6 +43,7 @@
 ## 2. Tài liệu & CR (`docs/`)
 ```text
 docs/CR_001_DanDo_TKB.md
+docs/CR_002_HocSinh_TuNhap_DanDo.md
 docs/SYSTEM_SPEC.md
 ```
 
