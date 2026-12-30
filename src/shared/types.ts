@@ -302,6 +302,8 @@ export interface DailyHabitWithStatus extends DailyHabitRecord {
   completed_at: string | null;
 }
 
+export type NoteCreator = 'parent' | 'student';
+
 export interface TeacherNoteRecord {
   id: number;
   student_id: number;
@@ -312,6 +314,7 @@ export interface TeacherNoteRecord {
   content: string;
   is_done: number;
   done_at: string | null;
+  created_by: NoteCreator;
   created_at: string;
   updated_at: string;
 }
@@ -321,6 +324,49 @@ export interface ParsedTeacherNoteItem {
   subject: string | null;
   category: NoteCategory;
   due_date: string | null;
+}
+
+export interface StudentNoteInputItem {
+  assigned_date?: string | null;
+  due_date?: string | null;
+  subject?: string | null;
+  category?: NoteCategory;
+  content: string;
+}
+
+export interface StudentNotesParseAiRequest {
+  assigned_date?: string | null;
+  raw_message: string;
+}
+
+export interface StudentNotesParseAiResponse {
+  ok: true;
+  assigned_date: string;
+  items: ParsedTeacherNoteItem[];
+}
+
+export interface StudentNotesBatchRequest {
+  assigned_date?: string | null;
+  items: StudentNoteInputItem[];
+}
+
+export interface StudentNotesBatchResponse {
+  ok: true;
+  inserted_count: number;
+  notes: TeacherNoteRecord[];
+}
+
+export interface StudentNoteUpdateRequest {
+  assigned_date?: string;
+  due_date?: string | null;
+  subject?: string | null;
+  category?: NoteCategory;
+  content?: string;
+}
+
+export interface StudentNoteMutationResponse {
+  ok: true;
+  note: TeacherNoteRecord | null;
 }
 
 export interface StudentPlannerResponse {

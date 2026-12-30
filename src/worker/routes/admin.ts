@@ -1304,7 +1304,7 @@ adminRoutes.get('/students/:id/notes', async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT
        id, student_id, assigned_date, due_date, subject, category,
-       content, is_done, done_at, created_at, updated_at
+       content, is_done, done_at, created_by, created_at, updated_at
      FROM teacher_notes
      WHERE student_id = ? ${doneClause}
      ORDER BY is_done ASC, assigned_date DESC, id DESC
@@ -1315,7 +1315,11 @@ adminRoutes.get('/students/:id/notes', async (c) => {
 
   return c.json({
     ok: true,
-    notes: (results ?? []).map((row) => ({ ...row, is_done: Number(row.is_done ?? 0) })),
+    notes: (results ?? []).map((row) => ({
+      ...row,
+      is_done: Number(row.is_done ?? 0),
+      created_by: row.created_by === 'student' ? 'student' : 'parent',
+    })),
   });
 });
 
@@ -1350,8 +1354,8 @@ adminRoutes.post('/notes/batch', async (c) => {
 
   const statements = items.map((item) =>
     c.env.DB.prepare(
-      `INSERT INTO teacher_notes (student_id, assigned_date, due_date, subject, category, content)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO teacher_notes (student_id, assigned_date, due_date, subject, category, content, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, 'parent')`
     ).bind(
       studentId,
       item.assigned_date ?? defaultAssignedDate,
@@ -1460,7 +1464,7 @@ adminRoutes.put('/notes/:noteId', async (c) => {
   const updated = await c.env.DB.prepare(
     `SELECT
        id, student_id, assigned_date, due_date, subject, category,
-       content, is_done, done_at, created_at, updated_at
+       content, is_done, done_at, created_by, created_at, updated_at
      FROM teacher_notes
      WHERE id = ?`
   )
@@ -1469,7 +1473,13 @@ adminRoutes.put('/notes/:noteId', async (c) => {
 
   return c.json({
     ok: true,
-    note: updated ? { ...updated, is_done: Number(updated.is_done ?? 0) } : null,
+    note: updated
+      ? {
+          ...updated,
+          is_done: Number(updated.is_done ?? 0),
+          created_by: updated.created_by === 'student' ? 'student' : 'parent',
+        }
+      : null,
   });
 });
 
