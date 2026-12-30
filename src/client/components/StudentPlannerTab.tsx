@@ -238,7 +238,7 @@ export default function StudentPlannerTab({
 
   // === CR_002: Học sinh tự thêm dặn dò (3 chế độ) ===
   const [showAddPanel, setShowAddPanel] = useState(false);
-  const [addMode, setAddMode] = useState<StudentAddMode>('single');
+  const [addMode, setAddMode] = useState<StudentAddMode>('ai');
   const [assignedDate, setAssignedDate] = useState<string>(
     () => planner?.today ?? getVietnamTodayIso()
   );
@@ -383,8 +383,11 @@ export default function StudentPlannerTab({
   const openAddPanel = () => {
     setShowAddPanel((prev) => {
       const next = !prev;
-      if (next && planner?.today) {
-        setAssignedDate(planner.today);
+      if (next) {
+        setAddMode('ai');
+        if (planner?.today) {
+          setAssignedDate(planner.today);
+        }
       }
       return next;
     });
@@ -910,6 +913,22 @@ export default function StudentPlannerTab({
             <button
               type="button"
               onClick={() => {
+                setAddMode('ai');
+                setAddPanelError('');
+              }}
+              className={`rounded-xl px-3 font-bold transition ${touchButtonHeight} ${
+                isElementary ? 'text-base' : 'text-sm'
+              } ${
+                addMode === 'ai'
+                  ? 'bg-[#0F766E] text-white'
+                  : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              ✨ Nhờ AI tách tin nhắn
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setAddMode('single');
                 setAddPanelError('');
               }}
@@ -938,22 +957,6 @@ export default function StudentPlannerTab({
               }`}
             >
               📋 Dán nhiều dòng
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAddMode('ai');
-                setAddPanelError('');
-              }}
-              className={`rounded-xl px-3 font-bold transition ${touchButtonHeight} ${
-                isElementary ? 'text-base' : 'text-sm'
-              } ${
-                addMode === 'ai'
-                  ? 'bg-[#0F766E] text-white'
-                  : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:text-[#0F172A]'
-              }`}
-            >
-              ✨ Nhờ AI tách tin nhắn
             </button>
           </div>
 

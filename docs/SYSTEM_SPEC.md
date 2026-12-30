@@ -1,6 +1,6 @@
 # ĐẶC TẢ HỆ THỐNG — ÔN TẬP Ở NHÀ (WEB APP ÔN TẬP & LUYỆN THI GIA ĐÌNH)
 
-**Phiên bản hiện tại:** v1.2 (MVP Phase 1–6 + CR_001 Dặn dò & TKB + CR_002 Học sinh tự nhập Dặn dò)  
+**Phiên bản hiện tại:** v1.2 (MVP Phase 1–6 + CR_001 Dặn dò & TKB + CR_002 Học sinh tự nhập Dặn dò + CR_003 Mặc định Dặn dò & AI tách)  
 **URL Production:** `https://onthi.tuancuong20-05.workers.dev`  
 **Đối tượng sử dụng:** Phụ huynh (Quản trị) và Học sinh Tiểu học / THCS  
 **Ngôn ngữ giao diện:** 100% tiếng Việt tự nhiên (trừ nội dung học thuật môn Tiếng Anh)
@@ -151,7 +151,7 @@ Hệ thống vận hành theo mô hình **Full-stack Single Worker** trên Cloud
 | Mã | Route | Màn hình | Điểm nhấn UX |
 | :---: | :--- | :--- | :--- |
 | **M1** | `/` | Chọn người học | Thẻ chọn con to rõ + nút mở **Góc Phụ huynh**. |
-| **M2** | `/hoc-sinh/:id` | Danh sách bài, Dặn dò & Lịch sử | 3 tab: *Bài cần làm* (lọc môn, nhận diện bản nháp `localStorage`), *Dặn dò* (chấm đỏ/số đếm việc chưa xong; 2 góc nhìn *Hôm nay & Sắp tới* và *Xem theo tuần* T2–T6 tô vàng môn 1 buổi/tuần; khu vực **+ Thêm dặn dò** 3 chế độ gồm Nhập tay, Dán nhiều dòng & AI tách việc; nhãn *Con tự thêm* / *Phụ huynh thêm*; chỉ sửa/xóa mục *Con tự thêm*), *Lịch sử làm bài*. |
+| **M2** | `/hoc-sinh/:id` | Danh sách bài, Dặn dò & Lịch sử | 3 tab theo thứ tự: *Dặn dò* (vị trí đầu tiên & mở mặc định; chấm đỏ/số đếm việc chưa xong; 2 góc nhìn *Hôm nay & Sắp tới* và *Xem theo tuần* T2–T6 tô vàng môn 1 buổi/tuần; khu vực **+ Thêm dặn dò** 3 chế độ với **AI tách tin nhắn** đặt đầu tiên & chọn mặc định, kế tiếp Nhập tay và Dán nhiều dòng; nhãn *Con tự thêm* / *Phụ huynh thêm*; chỉ sửa/xóa mục *Con tự thêm*), *Bài cần làm* (lọc môn, nhận diện bản nháp `localStorage`), *Lịch sử làm bài*. |
 | **M3** | `/lam-bai/:examId` | Phòng làm bài | Auto-save (`onChange` / debounce 500ms), đồng hồ đếm ngược, cảnh báo offline, Zoom ảnh, Bottom Sheet (Mobile) / Sidebar 2 cột (PC/Tablet ngang). |
 | **M4** | `/ket-qua/:attemptId` | Kết quả & Lời giải | Thang điểm 10, lọc *Chỉ xem câu sai*, nút *Làm lại các câu sai*, nhận xét AI, nút *Nhờ chấm lại* & *Sửa điểm* cho Phụ huynh. |
 | **M5** | *(Modal)* | Nhập mã PIN Phụ huynh | Bàn phím số lớn cho Mobile/Tablet + hỗ trợ gõ bàn phím cứng & `Enter` trên PC. |
